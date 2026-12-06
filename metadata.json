@@ -1,0 +1,6 @@
+{
+  "name": "SSC CBT Mock & Prep Studio",
+  "description": "Computer Based Test (CBT) practice platform modeled after the official SSC (TCS iON) exam interface with AI PDF answer-key extraction, full-length mocks, sectional tests, topic-wise banks, and detailed analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

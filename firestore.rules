@@ -1,0 +1,324 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'rajdlewiix03@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidSubject(s) {
+      return s is string && s.size() >= 1 && s.size() <= 120;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidExam(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'shiftDate', 'durationMinutes', 'positiveMarks',
+          'negativeMarks', 'subjects', 'questionCount', 'published',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'examBoard', 'shiftDate', 'durationMinutes', 'positiveMarks',
+          'negativeMarks', 'subjects', 'questionCount', 'published',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && (!('examBoard' in data) || (data.examBoard is string && data.examBoard.size() >= 1 && data.examBoard.size() <= 60))
+        && data.shiftDate is string && data.shiftDate.size() >= 2 && data.shiftDate.size() <= 100
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 360
+        && data.positiveMarks is number && data.positiveMarks >= 0 && data.positiveMarks <= 10
+        && data.negativeMarks is number && data.negativeMarks >= 0 && data.negativeMarks <= 5
+        && data.subjects is list && data.subjects.size() >= 1 && data.subjects.size() <= 10
+        && isValidSubject(data.subjects[0])
+        && data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 400
+        && data.published is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll([
+          'id', 'examId', 'questionNumber', 'subject', 'topic',
+          'questionTextEn', 'questionTextHi', 'optionsEn', 'optionsHi',
+          'correctOption', 'hasDiagram', 'diagramDescription', 'diagramSvg',
+          'explanationEn', 'explanationHi', 'published', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'examId', 'questionNumber', 'subject', 'topic',
+          'questionTextEn', 'questionTextHi', 'optionsEn', 'optionsHi',
+          'correctOption', 'hasDiagram', 'diagramDescription', 'diagramSvg',
+          'explanationEn', 'explanationHi', 'published', 'createdBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.examId)
+        && data.questionNumber is int && data.questionNumber >= 1 && data.questionNumber <= 400
+        && isValidSubject(data.subject)
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 100
+        && data.questionTextEn is string && data.questionTextEn.size() >= 1 && data.questionTextEn.size() <= 4000
+        && data.questionTextHi is string && data.questionTextHi.size() <= 4000
+        && data.optionsEn is list && data.optionsEn.size() == 4
+        && data.optionsEn[0] is string && data.optionsEn[0].size() <= 1000
+        && data.optionsEn[1] is string && data.optionsEn[1].size() <= 1000
+        && data.optionsEn[2] is string && data.optionsEn[2].size() <= 1000
+        && data.optionsEn[3] is string && data.optionsEn[3].size() <= 1000
+        && data.optionsHi is list && data.optionsHi.size() == 4
+        && data.optionsHi[0] is string && data.optionsHi[0].size() <= 1000
+        && data.optionsHi[1] is string && data.optionsHi[1].size() <= 1000
+        && data.optionsHi[2] is string && data.optionsHi[2].size() <= 1000
+        && data.optionsHi[3] is string && data.optionsHi[3].size() <= 1000
+        && data.correctOption in ['A', 'B', 'C', 'D']
+        && data.hasDiagram is bool
+        && data.diagramDescription is string && data.diagramDescription.size() <= 1000
+        && data.diagramSvg is string && data.diagramSvg.size() <= 16000
+        && data.explanationEn is string && data.explanationEn.size() <= 4000
+        && data.explanationHi is string && data.explanationHi.size() <= 4000
+        && data.published is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTopic(data) {
+      return data.keys().hasAll(['id', 'name', 'subject', 'questionCount', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'subject', 'questionCount', 'published', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && isValidSubject(data.subject)
+        && data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 10000
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttempt(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'examId', 'examTitle', 'mode', 'filterLabel',
+          'score', 'maxScore', 'accuracy', 'totalQuestions', 'attemptedCount',
+          'correctCount', 'incorrectCount', 'timeTakenSeconds', 'answers',
+          'sectionStats', 'questionIds', 'status', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'examId', 'examTitle', 'mode', 'filterLabel',
+          'score', 'maxScore', 'accuracy', 'totalQuestions', 'attemptedCount',
+          'correctCount', 'incorrectCount', 'timeTakenSeconds', 'answers',
+          'sectionStats', 'questionIds', 'status', 'submittedAt'
+        ])
+        && isValidId(data.id)
+        && data.userId == request.auth.uid
+        && isValidId(data.examId)
+        && data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 200
+        && data.mode in ['full', 'sectional', 'topic']
+        && data.filterLabel is string && data.filterLabel.size() <= 120
+        && data.score is number && data.score >= -1000 && data.score <= 2000
+        && data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 2000
+        && data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 250
+        && data.attemptedCount is int && data.attemptedCount >= 0 && data.attemptedCount <= 250
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 250
+        && data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 250
+        && data.timeTakenSeconds is int && data.timeTakenSeconds >= 0 && data.timeTakenSeconds <= 86400
+        && data.answers is map && data.answers.size() <= 250
+        && data.sectionStats is list && data.sectionStats.size() <= 10
+        && (data.sectionStats.size() == 0 || data.sectionStats[0] is map)
+        && data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 250
+        && data.questionIds[0] is string
+        && data.status == 'completed'
+        && data.submittedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && docId == 'info'
+          && isValidUserPrivate(incoming())
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(userId) && docId == 'info';
+      }
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == adminUid
+        && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    match /exams/{examId} {
+      allow get: if isValidId(examId) && ((isSignedIn() && existing().published == true) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.published == true) || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().id == examId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(examId)
+        && isValidExam(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'examBoard', 'shiftDate', 'durationMinutes', 'positiveMarks',
+          'negativeMarks', 'subjects', 'questionCount', 'published', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(examId);
+    }
+
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && ((isSignedIn() && existing().published == true) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.published == true) || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(questionId)
+        && isValidQuestion(incoming())
+        && incoming().id == questionId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId));
+      allow update: if isAdmin()
+        && isValidId(questionId)
+        && isValidQuestion(incoming())
+        && incoming().id == existing().id
+        && incoming().examId == existing().examId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'questionNumber', 'subject', 'topic', 'questionTextEn', 'questionTextHi',
+          'optionsEn', 'optionsHi', 'correctOption', 'hasDiagram',
+          'diagramDescription', 'diagramSvg', 'explanationEn', 'explanationHi',
+          'published', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(questionId);
+    }
+
+    match /topics/{topicId} {
+      allow get: if isValidId(topicId) && ((isSignedIn() && existing().published == true) || isAdmin());
+      allow list: if (isSignedIn() && resource.data.published == true) || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(topicId)
+        && isValidTopic(incoming())
+        && incoming().id == topicId
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(topicId)
+        && isValidTopic(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'subject', 'questionCount', 'published', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(topicId);
+    }
+
+    match /attempts/{attemptId} {
+      allow get: if isSignedIn() && isValidId(attemptId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(attemptId)
+        && isValidAttempt(incoming())
+        && incoming().id == attemptId
+        && incoming().userId == request.auth.uid
+        && incoming().submittedAt == request.time
+        && incoming().status == 'completed';
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+    }
+  }
+}

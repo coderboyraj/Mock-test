@@ -1,0 +1,49 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@layer base {
+  body {
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Official TCS iON Palette Status Shapes */
+.tcs-shape-answered {
+  background-color: #16a34a;
+  color: #ffffff;
+  clip-path: polygon(18% 0%, 82% 0%, 100% 35%, 100% 100%, 0% 100%, 0% 35%);
+}
+
+.tcs-shape-not-answered {
+  background-color: #dc2626;
+  color: #ffffff;
+  clip-path: polygon(0% 0%, 100% 0%, 100% 65%, 82% 100%, 18% 100%, 0% 65%);
+}
+
+.tcs-shape-marked {
+  background-color: #7c3aed;
+  color: #ffffff;
+  border-radius: 9999px;
+}
+
+.tcs-shape-not-visited {
+  background-color: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+}

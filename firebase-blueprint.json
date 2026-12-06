@@ -1,0 +1,157 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public-safe user profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated private PII document for a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Admin authorization record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "An SSC, RSSB, RPSC, or custom competitive exam paper configuration uploaded by an admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "examBoard": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "shiftDate": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "durationMinutes": { "type": "number" },
+        "positiveMarks": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "subjects": { "type": "array" },
+        "questionCount": { "type": "number" },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "examBoard", "shiftDate", "durationMinutes", "positiveMarks", "negativeMarks", "subjects", "questionCount", "published", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "A multiple-choice exam question with bilingual text, KaTeX math, optional SVG diagram, subject, and topic tag.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionNumber": { "type": "number" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "questionTextEn": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "questionTextHi": { "type": "string", "maxLength": 4000 },
+        "optionsEn": { "type": "array" },
+        "optionsHi": { "type": "array" },
+        "correctOption": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "hasDiagram": { "type": "boolean" },
+        "diagramDescription": { "type": "string", "maxLength": 1000 },
+        "diagramSvg": { "type": "string", "maxLength": 16000 },
+        "explanationEn": { "type": "string", "maxLength": 4000 },
+        "explanationHi": { "type": "string", "maxLength": 4000 },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "questionNumber", "subject", "topic", "questionTextEn", "questionTextHi", "optionsEn", "optionsHi", "correctOption", "hasDiagram", "diagramDescription", "diagramSvg", "explanationEn", "explanationHi", "published", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TopicIndex": {
+      "title": "TopicIndex",
+      "description": "Aggregated topic metadata for topic-wise question bank.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "questionCount": { "type": "number" },
+        "published": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "subject", "questionCount", "published", "updatedAt"]
+    },
+    "Attempt": {
+      "title": "Attempt",
+      "description": "Completed student test attempt and score breakdown.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mode": { "type": "string", "enum": ["full", "sectional", "topic"] },
+        "filterLabel": { "type": "string", "maxLength": 120 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "attemptedCount": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "timeTakenSeconds": { "type": "number" },
+        "answers": { "type": "object" },
+        "sectionStats": { "type": "array" },
+        "questionIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["completed"] },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "examId", "examTitle", "mode", "filterLabel", "score", "maxScore", "accuracy", "totalQuestions", "attemptedCount", "correctCount", "incorrectCount", "timeTakenSeconds", "answers", "sectionStats", "questionIds", "status", "submittedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public-safe user profile documents."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private PII subcollection isolated per user."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role lookup records."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "SSC, RSSB, RPSC, and custom exam configurations."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Parsed and tagged exam questions."
+    },
+    "/topics/{topicId}": {
+      "schema": { "$ref": "#/entities/TopicIndex" },
+      "description": "Aggregated topic counts across all published exams."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/Attempt" },
+      "description": "Completed CBT exam attempts and analytics."
+    }
+  }
+}
