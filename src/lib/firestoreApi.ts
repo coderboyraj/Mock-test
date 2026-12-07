@@ -72,6 +72,13 @@ export async function fetchCloudPapers(): Promise<PublishedPaper[]> {
       return {
         id: data.id || d.id,
         category: normalizeCategory(String(data.category || 'Others')),
+        testType: data.testType === 'subjective' ? 'subjective' : 'full',
+        primarySubject: data.primarySubject,
+        topicName: data.topicName,
+        languageMode:
+          data.languageMode === 'english' || data.languageMode === 'hindi'
+            ? data.languageMode
+            : 'bilingual',
         title: String(data.title || 'Mock Paper'),
         shiftDate: String(data.shiftDate || ''),
         durationMinutes: Number(data.durationMinutes) || 120,

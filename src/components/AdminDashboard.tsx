@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlertTriangle,
+  Award,
   CheckCircle2,
   Database,
   Download,
@@ -23,21 +24,23 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AttemptRecord,
   CATEGORY_PRESETS,
   EXAM_CATEGORIES,
   ExamCategory,
   OptionLetter,
+  PaperKind,
   ParsedDraftQuestion,
   PublishedPaper,
   QuestionItem,
   STRICT_SUBJECTS,
-  SUBJECT_BATCH_SIZE,
   StrictSubject,
-  TOPIC_BATCH_SIZE,
+  TestLanguageSetting,
 } from '../types';
 import {
   CategoryDashboardData,
   computeCategoryDashboard,
+  computeTopScorecardForTest,
   examRepository,
 } from '../lib/examStorage';
 import {
@@ -163,6 +166,12 @@ function mergeDraftQuestions(
   return Array.from(byQNum.values()).sort((a, b) => a.questionNumber - b.questionNumber);
 }
 
+function formatLanguageLabel(mode: TestLanguageSetting): string {
+  if (mode === 'hindi') return 'Fixed Hindi (हिन्दी)';
+  if (mode === 'english') return 'Fixed English';
+  return 'Pre-Select (En / हिं)';
+}
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   adminToken,
   onDataChanged,
@@ -170,8 +179,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [adminTab, setAdminTab] = useState<AdminTab>('pdf');
 
-  // Exam Metadata Config
+  // Upload Type & Configuration State (Separate Full Mock vs Subjective Topic-Wise Test)
   const [category, setCategory] = useState<ExamCategory>('RSSB');
+  const [testType, setTestType] = useState<PaperKind>('full');
+  const [manualSubject, setManualSubject] = useState<StrictSubject>('Rajasthan GK');
+  const [manualTopic, setManualTopic] = useState<string>('General Topic');
+  const [languageMode, setLanguageMode] = useState<TestLanguageSetting>('bilingual');
+
   const [examTitle, setExamTitle] = useState('RSSB Official Mock Paper 2026');
   const [shiftDate, setShiftDate] = useState('Shift 1 · Official Paper');
   const [durationMinutes, setDurationMinutes] = useState<number>(
@@ -218,15 +232,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [inspectModalId, setInspectModalId] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
 
-  // Question Bank & Auto-Batching Manager State
+  // Tests & Question Bank Manager State
   const [allPapers, setAllPapers] = useState<PublishedPaper[]>([]);
   const [allQuestions, setAllQuestions] = useState<QuestionItem[]>([]);
-  const [attemptsCount, setAttemptsCount] = useState<number>(0);
+  const [allAttempts, setAllAttempts] = useState<AttemptRecord[]>([]);
   const [loadingBank, setLoadingBank] = useState(true);
   const [bankCategory, setBankCategory] = useState<ExamCategory>('RSSB');
   const [bankSubjectFilter, setBankSubjectFilter] = useState<string>('ALL');
   const [bankSearch, setBankSearch] = useState('');
   const [editingBankQ, setEditingBankQ] = useState<QuestionItem | null>(null);
+  const [leaderboardTestId, setLeaderboardTestId] = useState<string | null>(null);
 
   // Backup Restore State
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
@@ -242,9 +257,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ]);
       setAllPapers(papers);
       setAllQuestions(questions);
-      setAttemptsCount(attempts.length);
+      setAllAttempts(attempts);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed loading IndexedDB database.');
+      setActionError(err instanceof Error ? err.message : 'Failed loading database.');
     } finally {
       setLoadingBank(false);
     }
@@ -260,13 +275,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleCategoryChange = (cat: ExamCategory) => {
     setCategory(cat);
     const preset = CATEGORY_PRESETS[cat];
-    setExamTitle(`${cat} Official Mock Paper 2026`);
-    setShiftDate(preset.subtitle);
-    setDurationMinutes(preset.durationMinutes);
+    if (testType === 'full') {
+      setExamTitle(`${cat} Official Mock Paper 2026`);
+      setShiftDate(preset.subtitle);
+      setDurationMinutes(preset.durationMinutes);
+    } else {
+      setExamTitle(`${cat} · ${manualSubject} — ${manualTopic}`);
+      setShiftDate(`${manualSubject} · ${manualTopic}`);
+      setDurationMinutes(30);
+    }
     setPositiveMarks(preset.positiveMarks);
     setNegativeMarks(preset.negativeMarks);
-    // Sync category on existing unpublished drafts if user switched board
     setDraftQuestions((prev) => prev.map((q) => ({ ...q, category: cat })));
+  };
+
+  const handleTestTypeChange = (nextType: PaperKind) => {
+    setTestType(nextType);
+    const preset = CATEGORY_PRESETS[category];
+    if (nextType === 'subjective') {
+      setExamTitle(`${category} · ${manualSubject} — ${manualTopic}`);
+      setShiftDate(`${manualSubject} · Topic Practice`);
+      setDurationMinutes(30);
+      if (manualSubject === 'Hindi') setLanguageMode('hindi');
+      else if (manualSubject === 'English') setLanguageMode('english');
+    } else {
+      setExamTitle(`${category} Official Mock Paper 2026`);
+      setShiftDate(preset.subtitle);
+      setDurationMinutes(preset.durationMinutes);
+      setLanguageMode('bilingual');
+    }
+  };
+
+  const handleManualSubjectChange = (subj: StrictSubject) => {
+    setManualSubject(subj);
+    if (testType === 'subjective') {
+      setExamTitle(`${category} · ${subj} — ${manualTopic}`);
+      setShiftDate(`${subj} · Topic Practice`);
+      if (subj === 'Hindi') setLanguageMode('hindi');
+      else if (subj === 'English') setLanguageMode('english');
+    }
+  };
+
+  const handleManualTopicChange = (topicVal: string) => {
+    setManualTopic(topicVal);
+    if (testType === 'subjective') {
+      setExamTitle(`${category} · ${manualSubject} — ${topicVal || 'Topic Test'}`);
+    }
+  };
+
+  const applyManualSubjectTopicToDrafts = () => {
+    setDraftQuestions((prev) =>
+      prev.map((q) => ({
+        ...q,
+        category,
+        subject: manualSubject,
+        topic: manualTopic.trim() || 'General',
+      }))
+    );
+    setActionSuccess(
+      `Applied Category "${category}", Subject "${manualSubject}", and Topic "${manualTopic}" to all ${draftQuestions.length} rows.`
+    );
   };
 
   const validateAndSetPaperFile = (file: File | null) => {
@@ -321,6 +389,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setCompletedBatches(0);
     setTotalBatches(0);
 
+    if (testType === 'subjective' && !manualTopic.trim()) {
+      setActionError('Please enter a Topic Name for this Subjective Test.');
+      return;
+    }
     if (paperMode === 'pdf' && !paperFile) {
       setActionError('Please select a Question Paper PDF in Section 02A first.');
       return;
@@ -347,7 +419,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       let answerKeyMap: Record<string, OptionLetter> = {};
 
-      // STEP 1: Official Answer Key extraction
       if (
         (answerKeyMode === 'pdf' && answerKeyFile) ||
         (answerKeyMode === 'text' && answerKeyText.trim())
@@ -380,7 +451,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const answerKeyMapJson =
         Object.keys(answerKeyMap).length > 0 ? JSON.stringify(answerKeyMap) : '';
 
-      // STEP 2: Strict Sequential 2-Page Batches (zero dropped options on 150-200Q papers)
       if (paperMode === 'pdf' && paperFile) {
         setParseStageLabel(`Step 2/2: Splitting "${paperFile.name}" into sequential 2-page batches...`);
         setUploadPercent(0);
@@ -393,13 +463,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           if (controller.signal.aborted) return;
           const chunk = chunks[i];
           setParseStageLabel(
-            `Sequential Extraction (${totalPages} pages): Processing ${chunk.label} · Batch ${i + 1}/${chunks.length}...`
+            `Sequential Extraction (${totalPages} pages): ${chunk.label} · Batch ${i + 1}/${chunks.length}...`
           );
 
           const formData = new FormData();
           formData.append('examName', examTitle);
           formData.append('category', category);
           formData.append('shiftDate', shiftDate);
+          formData.append('testType', testType);
+          formData.append('fixedLanguage', languageMode);
+          if (testType === 'subjective') {
+            formData.append('manualSubject', manualSubject);
+            formData.append('manualTopic', manualTopic.trim());
+          }
           formData.append('chunkLabel', chunk.label);
           if (questionRange.trim()) {
             formData.append('questionRange', questionRange.trim());
@@ -412,13 +488,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           try {
             const res = await postFormDataWithProgress<{
               questions?: ParsedDraftQuestion[];
-            }>(
-              '/api/admin/parse-pdf',
-              formData,
-              adminToken,
-              undefined,
-              controller.signal
-            );
+            }>('/api/admin/parse-pdf', formData, adminToken, undefined, controller.signal);
             const batchQs = res.questions || [];
             if (batchQs.length > 0) {
               setDraftQuestions((prev) => mergeDraftQuestions(prev, batchQs, category));
@@ -451,6 +521,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           formData.append('examName', examTitle);
           formData.append('category', category);
           formData.append('shiftDate', shiftDate);
+          formData.append('testType', testType);
+          formData.append('fixedLanguage', languageMode);
+          if (testType === 'subjective') {
+            formData.append('manualSubject', manualSubject);
+            formData.append('manualTopic', manualTopic.trim());
+          }
           formData.append('chunkLabel', `Text Batch ${i + 1}/${textChunks.length}`);
           formData.append('rawText', textChunks[i]);
           if (questionRange.trim()) {
@@ -474,7 +550,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
 
       setParseStageLabel(
-        'Sequential extraction complete. Review any RED highlighted rows below, download Excel/CSV, or publish.'
+        'Extraction complete. Review any RED highlighted rows below, download Excel/CSV, or publish.'
       );
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -486,31 +562,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Excel / CSV Upload -> Populates Editable Review Table directly
+  // Excel / CSV Upload -> Populates Editable Review Table directly (exact row count)
   const handleExcelFileUpload = async (file: File | null) => {
     if (!file) return;
     setActionError('');
     setActionSuccess('');
     try {
       const parsedRows = await parseExcelOrCsvFile(file, category);
-      setDraftQuestions(parsedRows);
-      if (parsedRows[0]) {
-        setCategory(parsedRows[0].category);
-      }
+      const stamped =
+        testType === 'subjective'
+          ? parsedRows.map((r) => ({
+              ...r,
+              category,
+              subject: manualSubject,
+              topic: manualTopic.trim() || r.topic || 'General',
+            }))
+          : parsedRows.map((r) => ({ ...r, category: r.category || category }));
+
+      setDraftQuestions(stamped);
       setDraftSubjectFilter('ALL');
       setShowIncompleteOnly(false);
       setActionSuccess(
-        `Loaded ${parsedRows.length} questions from "${file.name}". Review the table below and click Publish when ready.`
+        `Loaded ${stamped.length} questions from "${file.name}". Exact ${stamped.length} questions will be published as this ${
+          testType === 'subjective' ? 'Subjective Topic Test' : 'Full Mock Test'
+        }.`
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not read Excel/CSV file.');
     }
   };
 
-  const updateDraftField = (
-    tempId: string,
-    patch: Partial<ParsedDraftQuestion>
-  ) => {
+  const updateDraftField = (tempId: string, patch: Partial<ParsedDraftQuestion>) => {
     setDraftQuestions((prev) =>
       prev.map((q) => (q.tempId === tempId ? { ...q, ...patch } : q))
     );
@@ -549,8 +631,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       optionsEn: ['', '', '', ''],
       optionsHi: ['', '', '', ''],
       correctOption: 'A',
-      subject: 'Rajasthan GK',
-      topic: 'General',
+      subject: testType === 'subjective' ? manualSubject : 'Rajasthan GK',
+      topic: testType === 'subjective' ? manualTopic.trim() || 'General' : 'General',
       hasDiagram: false,
       diagramDescription: '',
       diagramSvg: '',
@@ -576,20 +658,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionError('');
     setActionSuccess('');
 
+    if (testType === 'subjective' && !manualTopic.trim()) {
+      setActionError('Please enter a Topic Name before publishing this Subjective Test.');
+      return;
+    }
+
     if (incompleteCount > 0) {
       setShowIncompleteOnly(true);
       setActionError(
-        `${incompleteCount} question(s) highlighted in RED are missing Question Text or one of Options A–D. Fill in the missing cells first so students never see blank options.`
+        `${incompleteCount} row(s) highlighted in RED have missing Question Text or missing Options A–D. Please fill them first.`
       );
       return;
     }
 
     setIsPublishing(true);
     try {
-      const targetCat = draftQuestions[0]?.category || category;
+      const targetCat = category;
       const result = await examRepository.publishPaperWithQuestions(
         {
           category: targetCat,
+          testType,
+          primarySubject: testType === 'subjective' ? manualSubject : undefined,
+          topicName: testType === 'subjective' ? manualTopic.trim() : undefined,
+          languageMode,
           title: examTitle,
           shiftDate,
           durationMinutes,
@@ -600,7 +691,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
 
       setActionSuccess(
-        `Published "${result.paper.title}" under ${result.paper.category} (${result.addedCount} questions). Full-Length Mock, 40-Q Subject Pools, and 25-Q Topic Pools updated!`
+        `Published ${
+          result.paper.testType === 'subjective'
+            ? `Subjective Test "${result.paper.title}" (${result.paper.primarySubject} · ${result.paper.topicName})`
+            : `Full Mock "${result.paper.title}"`
+        } under ${result.paper.category} with exact ${result.addedCount} questions!`
       );
       setDraftQuestions([]);
       setPaperFile(null);
@@ -618,7 +713,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadDatabaseSnapshot();
       onDataChanged();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to publish exam paper.');
+      setActionError(err instanceof Error ? err.message : 'Failed to publish exam.');
     } finally {
       setIsPublishing(false);
     }
@@ -631,7 +726,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadDatabaseSnapshot();
       onDataChanged();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to delete paper.');
+      setActionError(err instanceof Error ? err.message : 'Failed to delete test.');
     }
   };
 
@@ -654,13 +749,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEditingBankQ(null);
       await loadDatabaseSnapshot();
       onDataChanged();
-      setActionSuccess('Question updated and batch pools recalculated.');
+      setActionSuccess('Question updated.');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed saving question.');
     }
   };
 
-  // Backup Export & Restore
   const handleExportJsonBackup = async () => {
     setIsBackingUp(true);
     setActionError('');
@@ -678,7 +772,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setActionSuccess(
-        `Exported full JSON backup (${backup.papers.length} papers, ${backup.questions.length} questions, ${backup.attempts.length} attempts).`
+        `Exported JSON backup (${backup.papers.length} tests, ${backup.questions.length} questions, ${backup.attempts.length} attempts).`
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed generating backup JSON.');
@@ -698,7 +792,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadDatabaseSnapshot();
       onDataChanged();
       setActionSuccess(
-        `Backup restored (${restoreMode}): ${stats.papersCount} papers, ${stats.questionsCount} questions, ${stats.attemptsCount} student attempts.`
+        `Backup restored (${restoreMode}): ${stats.papersCount} tests, ${stats.questionsCount} questions, ${stats.attemptsCount} attempts.`
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to restore JSON backup.');
@@ -744,31 +838,256 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [draftQuestions, inspectModalId]
   );
 
-  return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8 space-y-6">
-      {/* Admin Top Header & 4-Module Switcher */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-900 rounded">
-              ADMIN MODE UNLOCKED
-            </span>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
-              Exam Content &amp; Question Bank Studio
-            </h1>
-          </div>
-          <p className="mt-1 text-xs sm:text-sm text-slate-600">
-            Sequential 2-page PDF extraction, Excel/CSV import-export, strict 13-subject tagging, 40Q/25Q auto-batching, and JSON backup.
+  const selectedLeaderboardPaper = useMemo(
+    () => allPapers.find((p) => p.id === leaderboardTestId) || null,
+    [allPapers, leaderboardTestId]
+  );
+
+  const selectedLeaderboardEntries = useMemo(
+    () =>
+      leaderboardTestId
+        ? computeTopScorecardForTest(leaderboardTestId, allAttempts, 5)
+        : [],
+    [leaderboardTestId, allAttempts]
+  );
+
+  // Reusable Config Card for both PDF and Excel Upload Tabs
+  const renderUploadConfigPanel = () => (
+    <div className="lg:col-span-5 min-w-0 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+      <div>
+        <h2 className="font-display text-base font-bold text-slate-900">
+          01. Test Type, Category &amp; Language Setup
+        </h2>
+        <p className="text-xs text-slate-500 mt-0.5">
+          Upload Full Mock Tests and Subjective Topic-Wise Tests separately. Exact question count from your PDF or Excel is published.
+        </p>
+      </div>
+
+      {/* Explicit Upload As Toggle: Full Mock vs Subjective Topic-Wise */}
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-2">
+          Upload As (Separate Test Type)
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleTestTypeChange('full')}
+            className={`px-3 py-2.5 text-xs font-semibold rounded-lg border transition-colors ${
+              testType === 'full'
+                ? 'border-[#0B132B] bg-[#0B132B] text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Full Mock Test
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTestTypeChange('subjective')}
+            className={`px-3 py-2.5 text-xs font-semibold rounded-lg border transition-colors ${
+              testType === 'subjective'
+                ? 'border-[#8B6B2E] bg-[#8B6B2E] text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Subjective / Topic Test
+          </button>
+        </div>
+      </div>
+
+      {/* Exam Category Selector */}
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-2">
+          Exam Category
+        </label>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {EXAM_CATEGORIES.map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => handleCategoryChange(cat)}
+              className={`px-2 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                category === cat
+                  ? 'border-[#0B132B] bg-[#0B132B] text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Manual Subject & Topic Inputs when Uploading a Subjective Test */}
+      {testType === 'subjective' && (
+        <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-3">
+          <p className="text-xs font-bold text-amber-950">
+            Manual Subject &amp; Topic Details
           </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Subject
+              </label>
+              <select
+                value={manualSubject}
+                onChange={(e) => handleManualSubjectChange(e.target.value as StrictSubject)}
+                className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white"
+              >
+                {STRICT_SUBJECTS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Topic Name
+              </label>
+              <input
+                type="text"
+                required
+                value={manualTopic}
+                onChange={(e) => handleManualTopicChange(e.target.value)}
+                placeholder="e.g., Mewar Dynasty, Trigonometry"
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Test Language Mode */}
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+          Test Language Mode (No mid-test switching)
+        </label>
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              { id: 'bilingual', label: 'Pre-Select En/Hi' },
+              { id: 'english', label: 'Fixed English' },
+              { id: 'hindi', label: 'Fixed हिन्दी' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setLanguageMode(opt.id)}
+              className={`px-2 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                languageMode === opt.id
+                  ? 'border-[#0B132B] bg-[#0B132B] text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1.5 text-[11px] text-slate-500">
+          {languageMode === 'bilingual'
+            ? 'Students select Hindi or English before starting, and the exam stays locked in that language.'
+            : languageMode === 'hindi'
+            ? 'Questions remain strictly in हिन्दी; language cannot be changed.'
+            : 'Questions remain strictly in English; language cannot be changed.'}
+        </p>
+      </div>
+
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+          Test Title
+        </label>
+        <input
+          type="text"
+          required
+          value={examTitle}
+          onChange={(e) => setExamTitle(e.target.value)}
+          className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B132B]"
+        />
+      </div>
+
+      <div>
+        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+          Subtitle / Shift Info
+        </label>
+        <input
+          type="text"
+          required
+          value={shiftDate}
+          onChange={(e) => setShiftDate(e.target.value)}
+          className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B132B]"
+        />
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Duration (min)
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={360}
+            required
+            value={durationMinutes}
+            onChange={(e) => setDurationMinutes(Number(e.target.value))}
+            className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Positive (+)
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            max={10}
+            required
+            value={positiveMarks}
+            onChange={(e) => setPositiveMarks(Number(e.target.value))}
+            className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Negative (-)
+          </label>
+          <input
+            type="number"
+            step="0.01"
+            min={0}
+            max={5}
+            required
+            value={negativeMarks}
+            onChange={(e) => setNegativeMarks(Math.abs(Number(e.target.value)))}
+            className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
+          />
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="max-w-[1400px] mx-auto px-3 sm:px-6 py-6 sm:py-8 space-y-6 overflow-x-hidden">
+      {/* Admin Top Banner */}
+      <div className="bg-[#0B132B] text-white border border-slate-800 rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
+        <div>
+          <p className="text-xs font-medium text-[#E5C17B] tracking-wide">
+            Admin Studio · Separate Full Mock &amp; Subjective Uploads
+          </p>
+          <h1 className="font-luxury text-2xl sm:text-3xl font-bold text-white mt-0.5">
+            Exam Content &amp; Leaderboard Manager
+          </h1>
         </div>
 
         <button
           type="button"
           onClick={onExitAdmin}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors self-start lg:self-auto shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0B132B] bg-[#E5C17B] rounded-lg hover:bg-[#d8b268] transition-colors self-start lg:self-auto shrink-0 whitespace-nowrap"
         >
           <LogOut className="w-3.5 h-3.5" />
-          Exit Admin Mode (Student View)
+          Exit Admin Mode
         </button>
       </div>
 
@@ -779,24 +1098,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {
               id: 'pdf',
               label: 'Upload PDF + Answer Key',
-              sub: '2-Page Sequential Parser',
+              sub: 'Full Mock or Subjective PDF',
               icon: FileText,
             },
             {
               id: 'excel',
-              label: 'Excel / CSV Pipeline',
-              sub: 'Bulk Upload & Sheet Download',
+              label: 'Excel / CSV Upload',
+              sub: 'Exact Sheet Row Count',
               icon: FileSpreadsheet,
             },
             {
               id: 'bank',
-              label: 'Question Bank Manager',
-              sub: `${allQuestions.length} Qs · ${allPapers.length} Papers`,
+              label: 'Tests & Top 5 Manager',
+              sub: `${allPapers.length} Tests · ${allQuestions.length} Qs`,
               icon: Layers,
             },
             {
               id: 'backup',
-              label: 'Full Database Backup',
+              label: 'Database Backup',
               sub: 'Export / Restore JSON',
               icon: Database,
             },
@@ -811,19 +1130,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onClick={() => setAdminTab(t.id)}
               className={`p-4 rounded-xl border text-left transition-colors flex items-start gap-3 ${
                 active
-                  ? 'border-blue-800 bg-blue-50/70 ring-1 ring-blue-800'
+                  ? 'border-[#0B132B] bg-white ring-1 ring-[#0B132B]'
                   : 'border-slate-200 bg-white hover:bg-slate-50'
               }`}
             >
               <Icon
                 className={`w-5 h-5 shrink-0 mt-0.5 ${
-                  active ? 'text-blue-800' : 'text-slate-500'
+                  active ? 'text-[#8B6B2E]' : 'text-slate-500'
                 }`}
               />
               <div className="min-w-0">
-                <p className={`text-sm font-bold truncate ${active ? 'text-blue-950' : 'text-slate-900'}`}>
-                  {t.label}
-                </p>
+                <p className="text-sm font-bold text-slate-900 truncate">{t.label}</p>
                 <p className="text-[11px] text-slate-500 truncate">{t.sub}</p>
               </div>
             </button>
@@ -869,137 +1186,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB 1: UPLOAD PAPER PDF + ANSWER KEY */}
       {adminTab === 'pdf' && (
         <form onSubmit={handleParseWithAI} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Exam Category & Marking Setup */}
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
-                01. Exam Category &amp; Negative Marking
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Questions are isolated strictly inside their chosen Exam Category.
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-2">
-                Select Exam Category
-              </label>
-              <div className="grid grid-cols-4 gap-2">
-                {EXAM_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => handleCategoryChange(cat)}
-                    className={`px-2 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-                      category === cat
-                        ? 'border-blue-800 bg-blue-800 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                Preset: {CATEGORY_PRESETS[category].subtitle} · {CATEGORY_PRESETS[category].negativeLabel}
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Paper / Mock Test Title
-              </label>
-              <input
-                type="text"
-                required
-                value={examTitle}
-                onChange={(e) => setExamTitle(e.target.value)}
-                placeholder="e.g., RSSB Patwar 2025 Shift 1"
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Shift / Exam Date
-              </label>
-              <input
-                type="text"
-                required
-                value={shiftDate}
-                onChange={(e) => setShiftDate(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Duration (min)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={360}
-                  required
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Positive (+)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  max={10}
-                  required
-                  value={positiveMarks}
-                  onChange={(e) => setPositiveMarks(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Negative (-)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min={0}
-                  max={5}
-                  required
-                  value={negativeMarks}
-                  onChange={(e) => setNegativeMarks(Math.abs(Number(e.target.value)))}
-                  className="w-full px-3 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
-              <p className="font-semibold text-slate-800">Strict Subject Separation Active:</p>
-              <p>
-                AI tags every question strictly into ONE of the 13 subjects (Rajasthan GK, History, Art &amp; Culture, Geography, Polity, Economics, Science, Reasoning, Mathematics, Hindi, English, Current Affairs, Computer).
-              </p>
-            </div>
-          </div>
+          {renderUploadConfigPanel()}
 
           {/* Right: Separate Paper PDF + Answer Key PDF */}
-          <div className="lg:col-span-7 space-y-5">
-            {/* 02A Question Paper */}
+          <div className="lg:col-span-7 min-w-0 space-y-5">
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <FileText className="w-5 h-5 text-blue-800 shrink-0 mt-0.5" />
+                  <FileText className="w-5 h-5 text-[#0B132B] shrink-0 mt-0.5" />
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900">
                       02A. Question Paper PDF
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Processed sequentially in 2-page batches for complete bilingual accuracy (150–200 Qs).
+                      Sequential 2-page extraction. Publishes the exact count of questions found.
                     </p>
                   </div>
                 </div>
@@ -1040,18 +1240,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {paperFile
-                          ? `${(paperFile.size / (1024 * 1024)).toFixed(2)} MB · Ready for 2-page sequential batches`
-                          : 'Bilingual Hindi + English PDFs supported (even Kruti Dev fonts)'}
+                          ? `${(paperFile.size / (1024 * 1024)).toFixed(2)} MB · Ready for extraction`
+                          : 'Bilingual Hindi + English PDFs supported (max 60 MB)'}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0 min-w-0 max-w-full">
                       <input
                         ref={paperInputRef}
                         type="file"
                         accept="application/pdf,.pdf"
                         disabled={isParsing}
                         onChange={(e) => validateAndSetPaperFile(e.target.files?.[0] || null)}
-                        className="text-xs text-slate-700 max-w-[230px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-800 file:text-white hover:file:bg-blue-900 cursor-pointer"
+                        className="text-xs text-slate-700 w-full max-w-[230px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0B132B] file:text-white hover:file:bg-slate-800 cursor-pointer"
                       />
                       {paperFile && !isParsing && (
                         <button
@@ -1079,7 +1279,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </div>
 
-            {/* 02B Official Answer Key */}
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5">
@@ -1132,18 +1331,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {answerKeyFile
-                          ? `${(answerKeyFile.size / 1024).toFixed(0)} KB · Will match Q1..Qn automatically`
+                          ? `${(answerKeyFile.size / 1024).toFixed(0)} KB · Auto-matches Q1..Qn`
                           : 'Optional if answers are already ticked in the Paper PDF'}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0 min-w-0 max-w-full">
                       <input
                         ref={answerKeyInputRef}
                         type="file"
                         accept="application/pdf,.pdf"
                         disabled={isParsing}
                         onChange={(e) => validateAndSetAnswerKeyFile(e.target.files?.[0] || null)}
-                        className="text-xs text-slate-700 max-w-[230px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-700 file:text-white hover:file:bg-emerald-800 cursor-pointer"
+                        className="text-xs text-slate-700 w-full max-w-[230px] file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-700 file:text-white hover:file:bg-emerald-800 cursor-pointer"
                       />
                       {answerKeyFile && !isParsing && (
                         <button
@@ -1174,12 +1373,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {answerKeyMode === 'embedded' && (
                 <p className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                  Answers will be read from green ticks / marked keys inside the uploaded Question Paper PDF.
+                  Answers will be read directly from ticks/marked keys inside the Question Paper PDF.
                 </p>
               )}
             </div>
 
-            {/* Extraction Controls + Sequential Progress */}
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <div>
@@ -1200,7 +1398,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       type="checkbox"
                       checked={appendMode}
                       onChange={(e) => setAppendMode(e.target.checked)}
-                      className="rounded border-slate-300 text-blue-800"
+                      className="rounded border-slate-300 text-[#0B132B]"
                     />
                     Append to current table ({draftQuestions.length} Qs)
                   </label>
@@ -1211,7 +1409,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-slate-800 truncate">{parseStageLabel}</span>
-                    <span className="font-mono-tabular font-semibold text-blue-800 shrink-0">
+                    <span className="font-mono-tabular font-semibold text-[#0B132B] shrink-0">
                       {totalBatches > 0
                         ? `${completedBatches}/${totalBatches} batches · ${uploadPercent}%`
                         : `${uploadPercent}%`}
@@ -1219,7 +1417,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-blue-800 transition-all duration-300"
+                      className="h-full bg-[#0B132B] transition-all duration-300"
                       style={{ width: `${Math.max(3, uploadPercent)}%` }}
                     />
                   </div>
@@ -1227,7 +1425,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>
                       Extracted live: <strong>{draftQuestions.length}</strong>
                       {matchedKeysCount !== null && (
-                        <> · Answer Keys matched: <strong>{matchedKeysCount}</strong></>
+                        <> · Keys matched: <strong>{matchedKeysCount}</strong></>
                       )}
                     </span>
                     {isParsing && (
@@ -1246,12 +1444,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
                 <span className="text-xs text-slate-500">
-                  Sequential 2 pages/call · Missing options flagged in RED
+                  Sequential 2-page batches · Missing options highlighted in RED
                 </span>
                 <button
                   type="submit"
                   disabled={isParsing}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-800 rounded-lg hover:bg-blue-900 transition-colors disabled:opacity-60"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B132B] rounded-lg hover:bg-slate-800 transition-colors disabled:opacity-60"
                 >
                   {isParsing ? (
                     <>
@@ -1260,7 +1458,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </>
                   ) : (
                     <>
-                      <Sparkles className="w-4 h-4" />
+                      <Sparkles className="w-4 h-4 text-[#E5C17B]" />
                       Extract &amp; Preview Table
                     </>
                   )}
@@ -1273,107 +1471,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* TAB 2: EXCEL / CSV UPLOAD & DOWNLOAD PIPELINE */}
       {adminTab === 'excel' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
-                Direct Excel (.xlsx) / CSV Upload
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Generate full mocks, 40-Q Subject Mocks, and 25-Q Topic Mocks directly from a clean spreadsheet without PDF AI extraction.
-              </p>
-            </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {renderUploadConfigPanel()}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-2">
-                Default Exam Category &amp; Presets
-              </label>
-              <div className="grid grid-cols-4 gap-2">
-                {EXAM_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => handleCategoryChange(cat)}
-                    className={`px-2 py-1.5 text-xs font-semibold rounded-lg border ${
-                      category === cat
-                        ? 'border-blue-800 bg-blue-800 text-white'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-3">
+          <div className="lg:col-span-7 min-w-0 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Mock Paper Title
-                </label>
-                <input
-                  type="text"
-                  value={examTitle}
-                  onChange={(e) => setExamTitle(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  Upload Filled .xlsx or .csv Sheet
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  Every question inside your spreadsheet will be published directly into this{' '}
+                  <strong>{testType === 'subjective' ? `${manualSubject} (${manualTopic})` : `${category} Full Mock`}</strong>.
+                </p>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Duration (m)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={durationMinutes}
-                    onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Positive (+)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={positiveMarks}
-                    onChange={(e) => setPositiveMarks(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Negative (-)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={negativeMarks}
-                    onChange={(e) => setNegativeMarks(Math.abs(Number(e.target.value)))}
-                    className="w-full px-2.5 py-2 text-sm font-mono-tabular border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={() => downloadSampleExcelTemplate(category)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B132B] bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Sample Template
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => downloadSampleExcelTemplate(category)}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100"
-            >
-              <Download className="w-4 h-4" />
-              Download Blank Excel Template ({category})
-            </button>
-          </div>
-
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Upload Filled .xlsx or .csv Sheet
-            </h2>
-            <p className="text-xs text-slate-600">
-              Required columns: <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono text-[11px]">Exam_Category, Question_No, Question_Text, Option_A, Option_B, Option_C, Option_D, Correct_Answer, Subject, Topic</code>. For bilingual cells, separate English and Hindi using <code className="bg-slate-100 px-1 rounded">---</code> on a new line.
+            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3">
+              Columns: <code className="font-mono text-[11px]">Exam_Category, Question_No, Question_Text, Option_A, Option_B, Option_C, Option_D, Correct_Answer, Subject, Topic</code>.
             </p>
 
             <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-8 text-center space-y-3">
@@ -1394,41 +1517,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* SHARED EDITABLE 10-COLUMN EXCEL PREVIEW & REPAIR TABLE (Visible on PDF & Excel tabs whenever drafts exist) */}
+      {/* SHARED EDITABLE 10-COLUMN STAGING TABLE */}
       {(adminTab === 'pdf' || adminTab === 'excel') && draftQuestions.length > 0 && (
         <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-          {/* Toolbar */}
           <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="font-display text-lg font-bold text-slate-900">
-                  Editable Staging Sheet ({draftQuestions.length} Questions)
+                  Preview &amp; Publish ({draftQuestions.length} Questions)
                 </h2>
                 {incompleteCount > 0 ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold bg-red-100 text-red-800 rounded">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    {incompleteCount} Missing Option / Text (Red)
+                    {incompleteCount} Missing Fields (Red)
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold bg-emerald-100 text-emerald-800 rounded">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    All Rows Complete
+                    Ready to Publish ({draftQuestions.length} Qs)
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-500">
-                Exact columns: Exam_Category · Question_No · Question_Text · Option_A–D · Correct_Answer · Subject · Topic
+                Publishing as:{' '}
+                <strong>
+                  {category} ·{' '}
+                  {testType === 'subjective'
+                    ? `Subjective (${manualSubject} — ${manualTopic})`
+                    : 'Full Mock Test'}
+                </strong>{' '}
+                · Language: <strong>{formatLanguageLabel(languageMode)}</strong>
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {testType === 'subjective' && (
+                <button
+                  type="button"
+                  onClick={applyManualSubjectTopicToDrafts}
+                  className="px-3 py-2 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100"
+                >
+                  Stamp {manualSubject} / {manualTopic}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => downloadAsExcel(draftQuestions, `${category}_${examTitle}`)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download Excel (.xlsx)
+                Download .xlsx
               </button>
               <button
                 type="button"
@@ -1457,12 +1595,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ) : (
                   <FileCheck2 className="w-4 h-4" />
                 )}
-                Publish to {category} &amp; Auto-Batch
+                Publish {testType === 'subjective' ? 'Subjective Test' : 'Full Mock'} ({draftQuestions.length} Qs)
               </button>
             </div>
           </div>
 
-          {/* Filter Strip */}
           <div className="px-5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-2 overflow-x-auto">
             {incompleteCount > 0 && (
               <button
@@ -1482,7 +1619,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onClick={() => setDraftSubjectFilter('ALL')}
               className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap ${
                 draftSubjectFilter === 'ALL'
-                  ? 'bg-blue-800 text-white'
+                  ? 'bg-[#0B132B] text-white'
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
@@ -1495,7 +1632,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onClick={() => setDraftSubjectFilter(subj)}
                 className={`px-3 py-1 text-xs font-medium rounded whitespace-nowrap ${
                   draftSubjectFilter === subj
-                    ? 'bg-blue-800 text-white'
+                    ? 'bg-[#0B132B] text-white'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
@@ -1504,7 +1641,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ))}
           </div>
 
-          {/* Exact 10-Column Editable Table */}
           <div className="overflow-x-auto max-h-[680px]">
             <table className="w-full text-xs text-left border-collapse min-w-[1250px]">
               <thead className="bg-slate-100 text-slate-700 font-semibold sticky top-0 z-10 border-b border-slate-300">
@@ -1517,7 +1653,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="px-2 py-2.5 min-w-[140px]">Option_C</th>
                   <th className="px-2 py-2.5 min-w-[140px]">Option_D</th>
                   <th className="px-2 py-2.5 w-20">Correct_Ans</th>
-                  <th className="px-2 py-2.5 w-36">Subject (Strict)</th>
+                  <th className="px-2 py-2.5 w-36">Subject</th>
                   <th className="px-2 py-2.5 w-32">Topic</th>
                   <th className="px-2 py-2.5 w-20 text-right">Actions</th>
                 </tr>
@@ -1676,14 +1812,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </section>
       )}
 
-      {/* TAB 3: QUESTION BANK MANAGER & 40Q / 25Q AUTO-BATCHING POOLS */}
+      {/* TAB 3: TESTS & QUESTION BANK MANAGER */}
       {adminTab === 'bank' && (
         <div className="space-y-6">
-          {/* Category Filter Strip */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               {EXAM_CATEGORIES.map((cat) => {
-                const count = allQuestions.filter((q) => q.category === cat).length;
+                const count = allPapers.filter((p) => p.category === cat).length;
                 return (
                   <button
                     key={cat}
@@ -1694,179 +1829,130 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     }}
                     className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border ${
                       bankCategory === cat
-                        ? 'bg-blue-800 text-white border-blue-800'
+                        ? 'bg-[#0B132B] text-white border-[#0B132B]'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
-                    {cat} ({count} Qs)
+                    {cat} ({count})
                   </button>
                 );
               })}
             </div>
             <span className="text-xs text-slate-500">
-              Full Papers: <strong>{bankDashboard.fullMocks.length}</strong> · 40-Q Subject Mocks:{' '}
-              <strong>{bankDashboard.subjectMocks.length}</strong> · 25-Q Topic Mocks:{' '}
-              <strong>{bankDashboard.topicMocks.length}</strong>
+              Full Mocks: <strong>{bankDashboard.fullMocks.length}</strong> · Subjective Tests:{' '}
+              <strong>{bankDashboard.subjectiveTests.length}</strong>
             </span>
           </div>
 
           {loadingBank ? (
-            <div className="p-10 text-center text-sm text-slate-500">Loading Question Bank...</div>
+            <div className="p-10 text-center text-sm text-slate-500">Loading published tests...</div>
           ) : (
             <>
-              {/* Auto-Batching Live Progress Bars: 40Q Subjects & 25Q Topics */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* 40-Question Subject Pools */}
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-display text-sm font-bold text-slate-900">
-                        Subject-Wise Pool Progress ({SUBJECT_BATCH_SIZE} Qs / Mock)
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Auto-locks &amp; publishes a new Subject Mock every {SUBJECT_BATCH_SIZE} unique questions.
-                      </p>
-                    </div>
-                    <span className="text-xs font-bold px-2.5 py-1 rounded bg-blue-50 text-blue-800">
-                      {bankDashboard.subjectMocks.length} Locked
-                    </span>
+                {/* Published Full Mocks */}
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      {bankCategory} Full Mock Tests ({bankDashboard.fullMocks.length})
+                    </h3>
                   </div>
-
-                  {bankDashboard.subjectPools.length === 0 ? (
-                    <p className="text-xs text-slate-500 py-4">
-                      No questions in {bankCategory} yet.
+                  {bankDashboard.fullMocks.length === 0 ? (
+                    <p className="p-6 text-xs text-slate-500">
+                      No Full Mocks published in {bankCategory} yet.
                     </p>
                   ) : (
-                    <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-                      {bankDashboard.subjectPools.map((pool) => {
-                        const pct = Math.round(
-                          (pool.remainderCount / pool.targetBatchSize) * 100
-                        );
-                        return (
-                          <div key={pool.subject} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-slate-800">{pool.subject}</span>
-                              <span className="font-mono-tabular text-slate-600">
-                                {pool.lockedMocksCount > 0 && (
-                                  <strong className="text-emerald-700 mr-2">
-                                    {pool.lockedMocksCount} Mock{pool.lockedMocksCount > 1 ? 's' : ''} Live
-                                  </strong>
-                                )}
-                                Next: {pool.remainderCount}/{pool.targetBatchSize} Qs
-                              </span>
-                            </div>
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full transition-all ${
-                                  pool.lockedMocksCount > 0 ? 'bg-emerald-600' : 'bg-blue-700'
-                                }`}
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* 25-Question Topic Pools */}
-                <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-display text-sm font-bold text-slate-900">
-                        Topic-Wise Pool Progress ({TOPIC_BATCH_SIZE} Qs / Mock)
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Auto-locks &amp; publishes a Topic Mock every {TOPIC_BATCH_SIZE} unique questions.
-                      </p>
-                    </div>
-                    <span className="text-xs font-bold px-2.5 py-1 rounded bg-blue-50 text-blue-800">
-                      {bankDashboard.topicMocks.length} Locked
-                    </span>
-                  </div>
-
-                  {bankDashboard.topicPools.length === 0 ? (
-                    <p className="text-xs text-slate-500 py-4">
-                      No topics collected in {bankCategory} yet.
-                    </p>
-                  ) : (
-                    <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
-                      {bankDashboard.topicPools.map((pool) => {
-                        const pct = Math.round(
-                          (pool.remainderCount / pool.targetBatchSize) * 100
-                        );
-                        return (
-                          <div key={`${pool.subject}_${pool.topic}`} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs gap-2">
-                              <span className="font-semibold text-slate-800 truncate">
-                                {pool.topic}{' '}
-                                <span className="font-normal text-slate-500">({pool.subject})</span>
-                              </span>
-                              <span className="font-mono-tabular text-slate-600 shrink-0">
-                                {pool.lockedMocksCount > 0 && (
-                                  <strong className="text-emerald-700 mr-2">
-                                    {pool.lockedMocksCount} Live
-                                  </strong>
-                                )}
-                                Next: {pool.remainderCount}/{pool.targetBatchSize}
-                              </span>
-                            </div>
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full transition-all ${
-                                  pool.lockedMocksCount > 0 ? 'bg-emerald-600' : 'bg-indigo-600'
-                                }`}
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Published Full-Length Papers Table */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-slate-900">
-                    Published {bankCategory} Full Papers ({bankDashboard.fullMocks.length})
-                  </h3>
-                </div>
-                {bankDashboard.fullMocks.length === 0 ? (
-                  <p className="p-6 text-xs text-slate-500">
-                    No full-length papers published under {bankCategory} yet.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-slate-200">
-                    {bankDashboard.fullMocks.map((paper) => (
-                      <div
-                        key={paper.id}
-                        className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div>
-                          <p className="text-sm font-semibold text-slate-900">{paper.title}</p>
-                          <p className="text-xs text-slate-500 tabular-nums">
-                            {paper.shiftDate} · {paper.questionCount} Qs · {paper.durationMinutes} mins · +{paper.positiveMarks} / -{paper.negativeMarks}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeletePaper(paper.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 self-start"
+                    <div className="divide-y divide-slate-200 max-h-96 overflow-y-auto">
+                      {bankDashboard.fullMocks.map((paper) => (
+                        <div
+                          key={paper.id}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Delete Paper
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {paper.title}
+                            </p>
+                            <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                              {paper.questionCount} Qs · {paper.durationMinutes}m ·{' '}
+                              {formatLanguageLabel(paper.languageMode)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setLeaderboardTestId(paper.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100"
+                            >
+                              <Award className="w-3.5 h-3.5" />
+                              Top 5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePaper(paper.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Published Subjective Topic-Wise Tests */}
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
+                    <h3 className="font-display text-sm font-bold text-slate-900">
+                      {bankCategory} Subjective Topic-Wise Tests ({bankDashboard.subjectiveTests.length})
+                    </h3>
                   </div>
-                )}
+                  {bankDashboard.subjectiveTests.length === 0 ? (
+                    <p className="p-6 text-xs text-slate-500">
+                      No Subjective Topic-Wise Tests published in {bankCategory} yet.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-200 max-h-96 overflow-y-auto">
+                      {bankDashboard.subjectiveTests.map((paper) => (
+                        <div
+                          key={paper.id}
+                          className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {paper.title}
+                            </p>
+                            <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                              {paper.primarySubject || paper.subjects[0]} · {paper.topicName} ·{' '}
+                              {paper.questionCount} Qs · {formatLanguageLabel(paper.languageMode)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setLeaderboardTestId(paper.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100"
+                            >
+                              <Award className="w-3.5 h-3.5" />
+                              Top 5
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeletePaper(paper.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* Question Bank Search & Inline Edit/Delete */}
+              {/* Question Bank Table */}
               <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <h3 className="font-display text-sm font-bold text-slate-900">
@@ -1905,7 +1991,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <table className="w-full text-xs text-left">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
                         <tr>
-                          <th className="px-4 py-2.5">Paper / Q#</th>
+                          <th className="px-4 py-2.5">Test / Q#</th>
                           <th className="px-3 py-2.5">Subject · Topic</th>
                           <th className="px-3 py-2.5">Question Preview</th>
                           <th className="px-3 py-2.5">Key</th>
@@ -1966,29 +2052,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
             <div className="flex items-start gap-3">
-              <HardDriveDownload className="w-6 h-6 text-blue-800 shrink-0 mt-0.5" />
+              <HardDriveDownload className="w-6 h-6 text-[#0B132B] shrink-0 mt-0.5" />
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900">
                   Export Full Database Backup (.json)
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Download every published exam paper, question bank item, and student scorecard attempt as a portable JSON archive.
+                  Download every Full Mock, Subjective Topic Test, question, and Top 5 Scorecard attempt.
                 </p>
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-3 p-4 rounded-lg bg-slate-50 border border-slate-200 text-center tabular-nums">
               <div>
-                <p className="text-[11px] text-slate-500">Papers</p>
+                <p className="text-[11px] text-slate-500">Tests</p>
                 <p className="text-lg font-bold text-slate-900">{allPapers.length}</p>
               </div>
               <div>
-                <p className="text-[11px] text-slate-500">Question Bank</p>
+                <p className="text-[11px] text-slate-500">Questions</p>
                 <p className="text-lg font-bold text-blue-800">{allQuestions.length}</p>
               </div>
               <div>
                 <p className="text-[11px] text-slate-500">Scorecards</p>
-                <p className="text-lg font-bold text-emerald-700">{attemptsCount}</p>
+                <p className="text-lg font-bold text-emerald-700">{allAttempts.length}</p>
               </div>
             </div>
 
@@ -1996,7 +2082,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               type="button"
               disabled={isBackingUp}
               onClick={() => void handleExportJsonBackup()}
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-800 rounded-lg hover:bg-blue-900 disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#0B132B] rounded-lg hover:bg-slate-800 disabled:opacity-60"
             >
               <Download className="w-4 h-4" />
               {isBackingUp ? 'Generating JSON...' : 'Download Full Backup (.json)'}
@@ -2011,7 +2097,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Restore Database from Backup (.json)
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Import a previously saved JSON backup to restore or migrate your entire question bank on any device.
+                  Import a saved JSON backup to restore or migrate all tests and scorecards.
                 </p>
               </div>
             </div>
@@ -2024,7 +2110,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   checked={restoreMode === 'merge'}
                   onChange={() => setRestoreMode('merge')}
                 />
-                Merge with existing data
+                Merge with existing
               </label>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-red-700 cursor-pointer">
                 <input
@@ -2049,11 +2135,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {/* Modal: Per-Test Top 5 Scorecard Viewer in Admin */}
+      {selectedLeaderboardPaper && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full overflow-hidden shadow-xl">
+            <div className="px-6 py-4 bg-[#0B132B] text-white flex items-center justify-between">
+              <div>
+                <p className="text-xs text-[#E5C17B]">Top 5 Scorecard Leaderboard</p>
+                <h3 className="font-display font-bold text-base truncate">
+                  {selectedLeaderboardPaper.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLeaderboardTestId(null)}
+                className="text-slate-300 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6">
+              {selectedLeaderboardEntries.length === 0 ? (
+                <p className="text-sm text-slate-500 text-center py-6">
+                  No student has completed this test yet.
+                </p>
+              ) : (
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2">Rank</th>
+                      <th className="px-3 py-2">Candidate</th>
+                      <th className="px-3 py-2 text-right">Score</th>
+                      <th className="px-3 py-2 text-right">Accuracy</th>
+                      <th className="px-3 py-2 text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 tabular-nums">
+                    {selectedLeaderboardEntries.map((entry, idx) => (
+                      <tr key={entry.id}>
+                        <td className="px-3 py-2.5 font-bold text-[#8B6B2E]">#{idx + 1}</td>
+                        <td className="px-3 py-2.5 font-semibold text-slate-900">
+                          {entry.candidateName}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-[#0B132B]">
+                          {entry.score} / {entry.maxScore}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">{entry.accuracy}%</td>
+                        <td className="px-3 py-2.5 text-right text-slate-500">
+                          {Math.floor(entry.timeTakenSeconds / 60)}m {entry.timeTakenSeconds % 60}s
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal: Deep Bilingual & Math Preview Editor for Draft Row */}
       {inspectedDraft && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#0B132B] text-white flex items-center justify-between">
               <h3 className="font-display font-bold text-sm sm:text-base">
                 Detailed Bilingual Editor · Q{inspectedDraft.questionNumber} ({inspectedDraft.subject})
               </h3>
@@ -2150,7 +2295,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setInspectModalId(null)}
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-lg hover:bg-blue-900"
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#0B132B] rounded-lg hover:bg-slate-800"
               >
                 Done Editing
               </button>
@@ -2166,9 +2311,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             onSubmit={(e) => void handleSaveEditedBankQuestion(e)}
             className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
           >
-            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#0B132B] text-white flex items-center justify-between">
               <h3 className="font-display font-bold text-sm">
-                Edit Question Bank Item · Q{editingBankQ.questionNumber}
+                Edit Question · Q{editingBankQ.questionNumber}
               </h3>
               <button
                 type="button"
@@ -2253,19 +2398,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(['A', 'B', 'C', 'D'] as OptionLetter[]).map((l, idx) => (
-                  <div key={l} className="space-y-1">
-                    <label className="block font-semibold">Option {l}</label>
+                  <div key={l} className="space-y-1.5 p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <label className="block font-semibold text-slate-800">Option {l}</label>
                     <input
                       type="text"
+                      placeholder={`English Option ${l}`}
                       value={editingBankQ.optionsEn[idx]}
                       onChange={(e) => {
                         const next: [string, string, string, string] = [...editingBankQ.optionsEn];
                         next[idx] = e.target.value;
                         setEditingBankQ({ ...editingBankQ, optionsEn: next });
                       }}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                    <input
+                      type="text"
+                      placeholder={`हिन्दी विकल्प ${l}`}
+                      value={editingBankQ.optionsHi[idx] || ''}
+                      onChange={(e) => {
+                        const nextHi: [string, string, string, string] = [
+                          editingBankQ.optionsHi[0] || '',
+                          editingBankQ.optionsHi[1] || '',
+                          editingBankQ.optionsHi[2] || '',
+                          editingBankQ.optionsHi[3] || '',
+                        ];
+                        nextHi[idx] = e.target.value;
+                        setEditingBankQ({ ...editingBankQ, optionsHi: nextHi });
+                      }}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
                     />
                   </div>
                 ))}
@@ -2282,7 +2444,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-800 rounded-lg hover:bg-blue-900"
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#0B132B] rounded-lg hover:bg-slate-800"
               >
                 Save Changes
               </button>

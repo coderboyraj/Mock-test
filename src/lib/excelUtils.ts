@@ -133,7 +133,7 @@ export function splitBilingualCell(raw: string): { en: string; hi: string } {
     const second = rest.join(' || ').trim();
     return { en: first.trim(), hi: second || first.trim() };
   }
-  if (DEVANAGARI_RE.test(text)) {
+  if (DEVANAGARI_RE.test(text) || !/[A-Za-z]/.test(text)) {
     return { en: text, hi: text };
   }
   return { en: text, hi: '' };

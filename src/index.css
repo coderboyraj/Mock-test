@@ -2,14 +2,24 @@
 @import "katex/dist/katex.min.css";
 
 @layer base {
+  html, body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
   body {
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
-    background-color: #f8fafc;
+    background-color: #f8f7f4;
     color: #0f172a;
   }
 
+  .font-luxury {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+  }
+
   h1, h2, h3, h4, .font-display {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.015em;
   }
 
   .font-mono-tabular {

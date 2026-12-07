@@ -1,19 +1,14 @@
 import {
   AttemptRecord,
-  CATEGORY_PRESETS,
   EXAM_CATEGORIES,
   ExamCategory,
   ExamDatabaseBackup,
-  LockedBatchMock,
+  PaperKind,
   ParsedDraftQuestion,
   PublishedPaper,
   QuestionItem,
-  STRICT_SUBJECTS,
-  SUBJECT_BATCH_SIZE,
   StrictSubject,
-  SubjectPoolProgress,
-  TOPIC_BATCH_SIZE,
-  TopicPoolProgress,
+  TestLanguageSetting,
 } from '../types';
 import { normalizeCategory, normalizeCorrectLetter, normalizeStrictSubject } from './excelUtils';
 
@@ -26,11 +21,22 @@ const STORE_ATTEMPTS = 'attempts';
 export interface CategoryDashboardData {
   category: ExamCategory;
   fullMocks: PublishedPaper[];
-  subjectMocks: LockedBatchMock[];
-  topicMocks: LockedBatchMock[];
-  subjectPools: SubjectPoolProgress[];
-  topicPools: TopicPoolProgress[];
-  totalBankQuestions: number;
+  subjectiveTests: PublishedPaper[];
+  subjectiveSubjects: StrictSubject[];
+  totalQuestionsCount: number;
+}
+
+export interface PublishPaperConfig {
+  category: ExamCategory;
+  testType: PaperKind;
+  primarySubject?: StrictSubject;
+  topicName?: string;
+  languageMode: TestLanguageSetting;
+  title: string;
+  shiftDate: string;
+  durationMinutes: number;
+  positiveMarks: number;
+  negativeMarks: number;
 }
 
 export interface ExamRepository {
@@ -39,16 +45,9 @@ export interface ExamRepository {
   getQuestionsByPaper(paperId: string): Promise<QuestionItem[]>;
   getAllAttempts(): Promise<AttemptRecord[]>;
   publishPaperWithQuestions(
-    config: {
-      category: ExamCategory;
-      title: string;
-      shiftDate: string;
-      durationMinutes: number;
-      positiveMarks: number;
-      negativeMarks: number;
-    },
+    config: PublishPaperConfig,
     drafts: ParsedDraftQuestion[]
-  ): Promise<{ paper: PublishedPaper; addedCount: number; skippedDuplicates: number }>;
+  ): Promise<{ paper: PublishedPaper; addedCount: number }>;
   updateQuestion(question: QuestionItem): Promise<void>;
   deleteQuestion(questionId: string): Promise<void>;
   deletePaper(paperId: string): Promise<void>;
@@ -146,19 +145,28 @@ async function idbClearAndPutAll(backup: ExamDatabaseBackup): Promise<void> {
   });
 }
 
-function normalizeTextKey(text: string): string {
-  return (text || '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 140);
+function normalizeLanguageSetting(raw: unknown): TestLanguageSetting {
+  if (raw === 'english' || raw === 'hindi' || raw === 'bilingual') return raw;
+  return 'bilingual';
 }
 
 export class IndexedDBExamRepository implements ExamRepository {
   async getAllPapers(): Promise<PublishedPaper[]> {
     const items = await idbGetAll<PublishedPaper>(STORE_PAPERS);
-    return items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return items
+      .map((p) => ({
+        ...p,
+        testType: (p.testType === 'subjective' ? 'subjective' : 'full') as PaperKind,
+        languageMode: normalizeLanguageSetting(p.languageMode),
+      }))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   }
 
   async getAllQuestions(): Promise<QuestionItem[]> {
     const items = await idbGetAll<QuestionItem>(STORE_QUESTIONS);
-    return items.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.questionNumber - b.questionNumber);
+    return items.sort(
+      (a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.questionNumber - b.questionNumber
+    );
   }
 
   async getQuestionsByPaper(paperId: string): Promise<QuestionItem[]> {
@@ -170,63 +178,71 @@ export class IndexedDBExamRepository implements ExamRepository {
 
   async getAllAttempts(): Promise<AttemptRecord[]> {
     const items = await idbGetAll<AttemptRecord>(STORE_ATTEMPTS);
-    return items.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+    return items
+      .map((a) => ({
+        ...a,
+        candidateName: a.candidateName || 'Candidate',
+        languageUsed: a.languageUsed === 'hi' ? ('hi' as const) : ('en' as const),
+      }))
+      .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
   }
 
   async publishPaperWithQuestions(
-    config: {
-      category: ExamCategory;
-      title: string;
-      shiftDate: string;
-      durationMinutes: number;
-      positiveMarks: number;
-      negativeMarks: number;
-    },
+    config: PublishPaperConfig,
     drafts: ParsedDraftQuestion[]
-  ): Promise<{ paper: PublishedPaper; addedCount: number; skippedDuplicates: number }> {
+  ): Promise<{ paper: PublishedPaper; addedCount: number }> {
     const now = Date.now();
-    const paperId = makeUniqueId('paper');
+    const paperId = makeUniqueId(config.testType === 'subjective' ? 'subj_test' : 'full_mock');
     const category = normalizeCategory(config.category, 'RSSB');
-
-    const existingCatQuestions = (await this.getAllQuestions()).filter(
-      (q) => q.category === category
-    );
-    const seenFingerprints = new Set(
-      existingCatQuestions.map(
-        (q) => `${q.subject}|${normalizeTextKey(q.questionTextEn || q.questionTextHi)}`
-      )
-    );
+    const testType: PaperKind = config.testType === 'subjective' ? 'subjective' : 'full';
+    const primarySubject = config.primarySubject
+      ? normalizeStrictSubject(config.primarySubject)
+      : undefined;
+    const topicName = config.topicName ? config.topicName.trim().slice(0, 120) : undefined;
 
     const uniqueSubjects = Array.from(
-      new Set(drafts.map((d) => normalizeStrictSubject(d.subject)))
+      new Set(
+        drafts.map((d) =>
+          testType === 'subjective' && primarySubject
+            ? primarySubject
+            : normalizeStrictSubject(d.subject)
+        )
+      )
     );
 
     const paper: PublishedPaper = {
       id: paperId,
       category,
-      title: config.title.trim() || `${category} Official Paper`,
-      shiftDate: config.shiftDate.trim() || 'Official Paper',
-      durationMinutes: Math.max(1, Number(config.durationMinutes) || 120),
+      testType,
+      primarySubject: testType === 'subjective' ? primarySubject || uniqueSubjects[0] : undefined,
+      topicName: testType === 'subjective' ? topicName || drafts[0]?.topic || 'General Topic' : undefined,
+      languageMode: normalizeLanguageSetting(config.languageMode),
+      title: config.title.trim() || `${category} ${testType === 'subjective' ? 'Subjective Test' : 'Full Mock'}`,
+      shiftDate: config.shiftDate.trim() || (testType === 'subjective' ? topicName || 'Topic Practice' : 'Official Paper'),
+      durationMinutes: Math.max(1, Number(config.durationMinutes) || 60),
       positiveMarks: Math.max(0, Number(config.positiveMarks) || 2),
       negativeMarks: Math.max(0, Number(config.negativeMarks) || 0),
-      subjects: uniqueSubjects.length > 0 ? uniqueSubjects : ['Rajasthan GK'],
+      subjects:
+        uniqueSubjects.length > 0
+          ? uniqueSubjects
+          : [primarySubject || 'Rajasthan GK'],
       questionCount: drafts.length,
       createdAt: now,
       updatedAt: now,
     };
 
-    const newQuestions: QuestionItem[] = [];
-    let skippedDuplicates = 0;
-
-    drafts.forEach((d, idx) => {
-      const strictSubj = normalizeStrictSubject(d.subject);
+    const newQuestions: QuestionItem[] = drafts.map((d, idx) => {
+      const strictSubj =
+        testType === 'subjective' && primarySubject
+          ? primarySubject
+          : normalizeStrictSubject(d.subject);
       const qEn = (d.questionTextEn || d.questionTextHi || `Question ${d.questionNumber || idx + 1}`).trim();
       const qHi = (d.questionTextHi || '').trim();
       const optEn: [string, string, string, string] = [
-        (d.optionsEn[0] || d.optionsHi[0] || '').trim() || 'Option A',
-        (d.optionsEn[1] || d.optionsHi[1] || '').trim() || 'Option B',
-        (d.optionsEn[2] || d.optionsHi[2] || '').trim() || 'Option C',
-        (d.optionsEn[3] || d.optionsHi[3] || '').trim() || 'Option D',
+        (d.optionsEn[0] || d.optionsHi[0] || '').trim(),
+        (d.optionsEn[1] || d.optionsHi[1] || '').trim(),
+        (d.optionsEn[2] || d.optionsHi[2] || '').trim(),
+        (d.optionsEn[3] || d.optionsHi[3] || '').trim(),
       ];
       const optHi: [string, string, string, string] = [
         (d.optionsHi[0] || '').trim(),
@@ -235,21 +251,20 @@ export class IndexedDBExamRepository implements ExamRepository {
         (d.optionsHi[3] || '').trim(),
       ];
 
-      const fp = `${strictSubj}|${normalizeTextKey(qEn)}`;
-      if (seenFingerprints.has(fp)) {
-        skippedDuplicates += 1;
-      } else {
-        seenFingerprints.add(fp);
-      }
-
-      newQuestions.push({
+      return {
         id: makeUniqueId(`q_${idx + 1}`),
         paperId,
         paperTitle: paper.title,
         category,
         questionNumber: Number(d.questionNumber) || idx + 1,
         subject: strictSubj,
-        topic: (d.topic || 'General').trim().slice(0, 100) || 'General',
+        topic:
+          (testType === 'subjective' && topicName
+            ? topicName
+            : d.topic || 'General'
+          )
+            .trim()
+            .slice(0, 100) || 'General',
         questionTextEn: qEn,
         questionTextHi: qHi,
         optionsEn: optEn,
@@ -261,7 +276,7 @@ export class IndexedDBExamRepository implements ExamRepository {
         explanationEn: d.explanationEn || '',
         explanationHi: d.explanationHi || '',
         createdAt: now + idx,
-      });
+      };
     });
 
     await idbPutMany(STORE_PAPERS, [paper]);
@@ -270,7 +285,6 @@ export class IndexedDBExamRepository implements ExamRepository {
     return {
       paper,
       addedCount: newQuestions.length,
-      skippedDuplicates,
     };
   }
 
@@ -285,7 +299,26 @@ export class IndexedDBExamRepository implements ExamRepository {
   }
 
   async deleteQuestion(questionId: string): Promise<void> {
+    const db = await openExamDb();
+    const allQs = await this.getAllQuestions();
+    const target = allQs.find((q) => q.id === questionId);
     await idbDeleteKey(STORE_QUESTIONS, questionId);
+
+    if (target) {
+      const remainingCount = allQs.filter(
+        (q) => q.paperId === target.paperId && q.id !== questionId
+      ).length;
+      const allPapers = await this.getAllPapers();
+      const parent = allPapers.find((p) => p.id === target.paperId);
+      if (parent) {
+        const tx = db.transaction(STORE_PAPERS, 'readwrite');
+        tx.objectStore(STORE_PAPERS).put({
+          ...parent,
+          questionCount: remainingCount,
+          updatedAt: Date.now(),
+        });
+      }
+    }
   }
 
   async deletePaper(paperId: string): Promise<void> {
@@ -299,7 +332,7 @@ export class IndexedDBExamRepository implements ExamRepository {
         qStore.delete(q.id);
       }
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error || new Error('Failed deleting paper.'));
+      tx.onerror = () => reject(tx.error || new Error('Failed deleting test paper.'));
     });
   }
 
@@ -314,7 +347,7 @@ export class IndexedDBExamRepository implements ExamRepository {
       this.getAllAttempts(),
     ]);
     return {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       papers,
       questions,
@@ -339,6 +372,8 @@ export class IndexedDBExamRepository implements ExamRepository {
       .map((p) => ({
         ...p,
         category: normalizeCategory(p.category, 'Others'),
+        testType: p.testType === 'subjective' ? 'subjective' : 'full',
+        languageMode: normalizeLanguageSetting(p.languageMode),
         subjects: Array.isArray(p.subjects)
           ? p.subjects.map((s) => normalizeStrictSubject(String(s)))
           : ['Rajasthan GK'],
@@ -354,12 +389,18 @@ export class IndexedDBExamRepository implements ExamRepository {
       }));
 
     const sanitizedAttempts: AttemptRecord[] = Array.isArray(obj.attempts)
-      ? obj.attempts.filter((a): a is AttemptRecord => Boolean(a && a.id && a.examId))
+      ? obj.attempts
+          .filter((a): a is AttemptRecord => Boolean(a && a.id && a.examId))
+          .map((a) => ({
+            ...a,
+            candidateName: a.candidateName || 'Candidate',
+            languageUsed: a.languageUsed === 'hi' ? 'hi' : 'en',
+          }))
       : [];
 
     if (mode === 'replace') {
       await idbClearAndPutAll({
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         papers: sanitizedPapers,
         questions: sanitizedQuestions,
@@ -381,150 +422,73 @@ export class IndexedDBExamRepository implements ExamRepository {
 
 export const examRepository: ExamRepository = new IndexedDBExamRepository();
 
-/**
- * Computes Full-Length Mocks, Locked Subject-Wise Mocks (40 Qs each),
- * Locked Topic-Wise Mocks (25 Qs each), and Live Accumulation Progress Bars
- * strictly segregated by Exam Category.
- */
 export function computeCategoryDashboard(
   category: ExamCategory,
   allPapers: PublishedPaper[],
   allQuestions: QuestionItem[]
 ): CategoryDashboardData {
-  const fullMocks = allPapers.filter((p) => p.category === category);
-  const catQuestions = allQuestions.filter((q) => q.category === category);
+  const catPapers = allPapers.filter((p) => p.category === category);
+  const fullMocks = catPapers.filter((p) => (p.testType || 'full') === 'full');
+  const subjectiveTests = catPapers.filter((p) => p.testType === 'subjective');
 
-  // Deduplicate pooled questions within category for bank batching
-  const pooledUnique: QuestionItem[] = [];
-  const seen = new Set<string>();
-  for (const q of catQuestions) {
-    const key = `${q.subject}|${normalizeTextKey(q.questionTextEn || q.questionTextHi)}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      pooledUnique.push(q);
-    }
-  }
+  const subjectiveSubjects = Array.from(
+    new Set(
+      subjectiveTests.map((t) => t.primarySubject || t.subjects[0] || 'Rajasthan GK')
+    )
+  ) as StrictSubject[];
 
-  const latestPaper = fullMocks[0];
-  const preset = CATEGORY_PRESETS[category];
-  const pos = latestPaper ? latestPaper.positiveMarks : preset.positiveMarks;
-  const neg = latestPaper ? latestPaper.negativeMarks : preset.negativeMarks;
-
-  const subjectMocks: LockedBatchMock[] = [];
-  const subjectPools: SubjectPoolProgress[] = [];
-
-  for (const subject of STRICT_SUBJECTS) {
-    const subjQs = pooledUnique.filter((q) => q.subject === subject);
-    const lockedCount = Math.floor(subjQs.length / SUBJECT_BATCH_SIZE);
-    const remainder = subjQs.length % SUBJECT_BATCH_SIZE;
-
-    for (let b = 0; b < lockedCount; b += 1) {
-      const slice = subjQs.slice(b * SUBJECT_BATCH_SIZE, (b + 1) * SUBJECT_BATCH_SIZE);
-      subjectMocks.push({
-        id: `subj_${category}_${subject.replace(/\s+/g, '_')}_${b + 1}`,
-        category,
-        mode: 'subject',
-        subject,
-        batchIndex: b + 1,
-        title: `${subject} · Mock ${b + 1} (${SUBJECT_BATCH_SIZE} Qs)`,
-        questionIds: slice.map((x) => x.id),
-        questionCount: SUBJECT_BATCH_SIZE,
-        durationMinutes: 35,
-        positiveMarks: pos,
-        negativeMarks: neg,
-      });
-    }
-
-    if (subjQs.length > 0) {
-      subjectPools.push({
-        subject,
-        totalQuestions: subjQs.length,
-        lockedMocksCount: lockedCount,
-        remainderCount: remainder,
-        targetBatchSize: SUBJECT_BATCH_SIZE,
-      });
-    }
-  }
-
-  // Topic-Wise Mocks: Pool by (Subject -> Topic) inside Category, lock at 25 Qs
-  const topicGroups = new Map<string, { subject: StrictSubject; topic: string; items: QuestionItem[] }>();
-  for (const q of pooledUnique) {
-    const cleanTopic = (q.topic || 'General').trim() || 'General';
-    const key = `${q.subject}::${cleanTopic.toLowerCase()}`;
-    const existing = topicGroups.get(key);
-    if (existing) {
-      existing.items.push(q);
-    } else {
-      topicGroups.set(key, { subject: q.subject, topic: cleanTopic, items: [q] });
-    }
-  }
-
-  const topicMocks: LockedBatchMock[] = [];
-  const topicPools: TopicPoolProgress[] = [];
-
-  Array.from(topicGroups.values())
-    .sort((a, b) => b.items.length - a.items.length || a.topic.localeCompare(b.topic))
-    .forEach((group) => {
-      const lockedCount = Math.floor(group.items.length / TOPIC_BATCH_SIZE);
-      const remainder = group.items.length % TOPIC_BATCH_SIZE;
-
-      for (let b = 0; b < lockedCount; b += 1) {
-        const slice = group.items.slice(b * TOPIC_BATCH_SIZE, (b + 1) * TOPIC_BATCH_SIZE);
-        topicMocks.push({
-          id: `topic_${category}_${group.subject.replace(/\s+/g, '_')}_${group.topic
-            .replace(/[^a-zA-Z0-9]+/g, '_')
-            .slice(0, 30)}_${b + 1}`,
-          category,
-          mode: 'topic',
-          subject: group.subject,
-          topic: group.topic,
-          batchIndex: b + 1,
-          title: `${group.topic} · Mock ${b + 1} (${TOPIC_BATCH_SIZE} Qs)`,
-          questionIds: slice.map((x) => x.id),
-          questionCount: TOPIC_BATCH_SIZE,
-          durationMinutes: 25,
-          positiveMarks: pos,
-          negativeMarks: neg,
-        });
-      }
-
-      topicPools.push({
-        subject: group.subject,
-        topic: group.topic,
-        totalQuestions: group.items.length,
-        lockedMocksCount: lockedCount,
-        remainderCount: remainder,
-        targetBatchSize: TOPIC_BATCH_SIZE,
-      });
-    });
+  const totalQuestionsCount = allQuestions.filter((q) => q.category === category).length;
 
   return {
     category,
     fullMocks,
-    subjectMocks,
-    topicMocks,
-    subjectPools,
-    topicPools,
-    totalBankQuestions: pooledUnique.length,
+    subjectiveTests,
+    subjectiveSubjects,
+    totalQuestionsCount,
   };
 }
 
 export function computeAllCategoryCounts(
   allPapers: PublishedPaper[],
   allQuestions: QuestionItem[]
-): Record<ExamCategory, { fullCount: number; subjectMockCount: number; topicMockCount: number; bankCount: number }> {
+): Record<
+  ExamCategory,
+  { fullCount: number; subjectiveCount: number; questionCount: number }
+> {
   const result = {} as Record<
     ExamCategory,
-    { fullCount: number; subjectMockCount: number; topicMockCount: number; bankCount: number }
+    { fullCount: number; subjectiveCount: number; questionCount: number }
   >;
   for (const cat of EXAM_CATEGORIES) {
     const view = computeCategoryDashboard(cat, allPapers, allQuestions);
     result[cat] = {
       fullCount: view.fullMocks.length,
-      subjectMockCount: view.subjectMocks.length,
-      topicMockCount: view.topicMocks.length,
-      bankCount: view.totalBankQuestions,
+      subjectiveCount: view.subjectiveTests.length,
+      questionCount: view.totalQuestionsCount,
     };
   }
   return result;
+}
+
+/**
+ * Returns the Top N (default 5) ranked student attempts for a specific test ID.
+ * Ranked by highest score -> highest accuracy -> fastest completion time.
+ */
+export function computeTopScorecardForTest(
+  testId: string,
+  allAttempts: AttemptRecord[],
+  limit = 5
+): AttemptRecord[] {
+  return allAttempts
+    .filter((a) => a.examId === testId)
+    .slice()
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.accuracy !== a.accuracy) return b.accuracy - a.accuracy;
+      if (a.timeTakenSeconds !== b.timeTakenSeconds) {
+        return a.timeTakenSeconds - b.timeTakenSeconds;
+      }
+      return b.submittedAt - a.submittedAt;
+    })
+    .slice(0, limit);
 }

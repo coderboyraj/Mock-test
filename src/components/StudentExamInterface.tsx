@@ -10,7 +10,7 @@ import {
 import {
   ActiveTestSession,
   AttemptRecord,
-  LanguageMode,
+  ExamLanguage,
   OptionLetter,
   QuestionItem,
   QuestionPaletteStatus,
@@ -20,13 +20,26 @@ import { examRepository, makeUniqueId } from '../lib/examStorage';
 import { DiagramPreview, MathText } from './MathText';
 
 interface StudentExamInterfaceProps {
-  studentName?: string;
   session: ActiveTestSession;
   onComplete: (attempt: AttemptRecord, questions: QuestionItem[]) => void;
   onExit: () => void;
 }
 
 const CANDIDATE_AVATAR = '/src/assets/images/student_avatar_default_1796496506552.jpg';
+
+/**
+ * Preserves native script for dedicated language subjects (Hindi / English),
+ * while all other subjects strictly follow the pre-selected test medium.
+ */
+export function resolveQuestionLanguage(
+  subject: string,
+  sessionLang: ExamLanguage
+): ExamLanguage {
+  const normalized = subject.trim().toLowerCase();
+  if (normalized === 'hindi') return 'hi';
+  if (normalized === 'english') return 'en';
+  return sessionLang;
+}
 
 function formatTimer(seconds: number): string {
   const safe = Math.max(0, seconds);
@@ -40,20 +53,13 @@ function formatTimer(seconds: number): string {
 }
 
 export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
-  studentName = 'Candidate',
   session,
   onComplete,
   onExit,
 }) => {
   const questions = session.questions;
-
-  const hasAnyHindi = useMemo(
-    () =>
-      questions.some(
-        (q) => Boolean(q.questionTextHi?.trim()) && q.questionTextHi.trim() !== q.questionTextEn.trim()
-      ),
-    [questions]
-  );
+  const candidateName = session.candidateName.trim() || 'Candidate';
+  const sessionLang = session.selectedLanguage;
 
   const sections = useMemo(() => {
     const seen: string[] = [];
@@ -65,7 +71,6 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
 
   const [activeSection, setActiveSection] = useState<string>(sections[0] || '');
   const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [language, setLanguage] = useState<LanguageMode>(hasAnyHindi ? 'both' : 'en');
   const [timeLeft, setTimeLeft] = useState<number>(session.durationSeconds);
 
   const [answers, setAnswers] = useState<Record<string, OptionLetter>>({});
@@ -204,11 +209,13 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
 
     const attemptPayload: AttemptRecord = {
       id: makeUniqueId('att'),
+      candidateName,
       category: session.category,
       examId: session.id,
       examTitle: session.title,
       mode: session.mode,
       filterLabel: session.filterLabel,
+      languageUsed: sessionLang,
       positiveMarks: pos,
       negativeMarks: neg,
       score: totalScore,
@@ -233,7 +240,7 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
       setIsSubmitting(false);
       onComplete(attemptPayload, questions);
     }
-  }, [answers, onComplete, questions, sections, session, timeLeft]);
+  }, [answers, candidateName, onComplete, questions, sections, session, sessionLang, timeLeft]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -305,67 +312,59 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
 
   if (!currentQuestion) return null;
 
-  const hasDistinctHindiQuestion =
-    Boolean(currentQuestion.questionTextHi?.trim()) &&
-    currentQuestion.questionTextHi.trim() !== currentQuestion.questionTextEn.trim();
+  const effectiveLang = resolveQuestionLanguage(currentQuestion.subject, sessionLang);
+  const questionText =
+    effectiveLang === 'hi'
+      ? currentQuestion.questionTextHi?.trim() || currentQuestion.questionTextEn
+      : currentQuestion.questionTextEn?.trim() || currentQuestion.questionTextHi;
 
+  const isSubjectScriptPreserved = effectiveLang !== sessionLang;
   const selectedAnswer = answers[currentQuestion.id];
   const isTimeCritical = timeLeft <= 60;
   const isTimeWarning = timeLeft > 60 && timeLeft <= 300;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f1f5f9] text-slate-900 select-none">
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#f1f5f9] text-slate-900 select-none">
       {/* Official SSC / TCS iON Top Header */}
-      <header className="bg-[#1e3a8a] text-white px-4 sm:px-6 h-14 flex items-center justify-between gap-4 shrink-0 border-b border-blue-950">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-blue-800 border border-blue-600 shrink-0">
+      <header className="bg-[#0B132B] text-white px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4 shrink-0 border-b border-slate-800">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[#1e3a8a] border border-blue-700 text-[#E5C17B] shrink-0">
             {session.category}
           </span>
-          <span className="font-display font-bold text-sm sm:text-base tracking-tight truncate">
+          <span className="font-display font-bold text-xs sm:text-base tracking-tight truncate">
             {session.title}
           </span>
-          <span className="hidden md:inline text-xs text-blue-200 whitespace-nowrap">
+          <span className="hidden md:inline text-xs text-slate-300 whitespace-nowrap truncate">
             · {session.filterLabel}
           </span>
         </div>
 
-        <div className="flex items-center gap-3 sm:gap-5 shrink-0">
-          {/* 3-Way Bilingual Switcher */}
-          <div className="flex items-center gap-1.5">
-            <Globe className="w-4 h-4 text-blue-200 hidden sm:block" />
-            <label htmlFor="cbt-lang-select" className="text-xs text-blue-100 hidden sm:inline">
-              Language:
-            </label>
-            <select
-              id="cbt-lang-select"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as LanguageMode)}
-              className="bg-blue-900 border border-blue-700 text-white text-xs font-medium rounded px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-white"
-            >
-              <option value="both">Both (En + हिं)</option>
-              <option value="en">English</option>
-              <option value="hi">हिन्दी (Hindi)</option>
-            </select>
+        <div className="flex items-center gap-2 sm:gap-5 shrink-0">
+          {/* Read-Only Locked Exam Medium Indicator (Zero Mid-Test Language Switch) */}
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-800/90 border border-slate-700 text-xs text-slate-200 whitespace-nowrap">
+            <Globe className="w-3.5 h-3.5 text-[#E5C17B]" />
+            <span>Medium: {sessionLang === 'hi' ? 'हिन्दी' : 'English'}</span>
           </div>
 
           {/* Live Countdown Timer */}
           <div
-            className={`flex items-center gap-2 px-3 py-1 rounded border font-mono-tabular text-xs sm:text-sm font-bold ${
+            className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded border font-mono-tabular text-xs sm:text-sm font-bold whitespace-nowrap ${
               isTimeCritical
                 ? 'bg-red-600 border-red-400 text-white'
                 : isTimeWarning
                 ? 'bg-amber-500 border-amber-300 text-slate-950'
-                : 'bg-blue-950 border-blue-700 text-white'
+                : 'bg-[#1e3a8a] border-blue-700 text-white'
             }`}
           >
-            <Clock className="w-4 h-4 shrink-0" />
-            <span>Time Left: {formatTimer(timeLeft)}</span>
+            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="hidden sm:inline">Time Left:</span>
+            <span>{formatTimer(timeLeft)}</span>
           </div>
 
           <button
             type="button"
             onClick={() => setShowInstructionsModal(true)}
-            className="hidden md:inline-flex items-center gap-1 text-xs text-blue-100 hover:text-white whitespace-nowrap"
+            className="hidden md:inline-flex items-center gap-1 text-xs text-slate-200 hover:text-white whitespace-nowrap"
           >
             <HelpCircle className="w-3.5 h-3.5" />
             Instructions
@@ -373,7 +372,7 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
           <button
             type="button"
             onClick={() => setShowPaperModal(true)}
-            className="hidden lg:inline-flex items-center gap-1 text-xs text-blue-100 hover:text-white whitespace-nowrap"
+            className="hidden lg:inline-flex items-center gap-1 text-xs text-slate-200 hover:text-white whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Question Paper
@@ -395,7 +394,7 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
                 onClick={() => handleSectionSwitch(sec)}
                 className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'border-[#1e3a8a] text-[#1e3a8a] bg-blue-50/70'
+                    ? 'border-[#0B132B] text-[#0B132B] bg-slate-100/80'
                     : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                 }`}
               >
@@ -418,23 +417,28 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
       </div>
 
       {/* Main Split Body: Left 75% Question Area | Right 25% Question Palette */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 min-w-0">
         {/* Left 75%: Main Question Area */}
-        <main className="lg:w-3/4 flex flex-col bg-white border-r border-slate-300 min-h-0">
+        <main className="lg:w-3/4 min-w-0 flex flex-col bg-white lg:border-r border-slate-300 min-h-0">
           {/* Question Meta Sub-header */}
           <div className="px-4 sm:px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-slate-900">
+            <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900 min-w-0">
               <span className="font-mono-tabular text-sm">
                 Question No. {currentIndex + 1} of {questions.length}
               </span>
               <span className="text-slate-400" aria-hidden="true">
                 ·
               </span>
-              <span className="font-normal text-slate-600">
+              <span className="font-normal text-slate-600 break-words">
                 {currentQuestion.subject} — {currentQuestion.topic}
               </span>
+              {isSubjectScriptPreserved && (
+                <span className="text-[11px] font-medium text-[#8B6B2E]">
+                  · Original {currentQuestion.subject} Script
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-3 font-mono-tabular text-xs">
+            <div className="flex items-center gap-3 font-mono-tabular text-xs shrink-0">
               <span className="text-emerald-700 font-semibold">
                 Marks: +{session.positiveMarks}
               </span>
@@ -444,30 +448,10 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
             </div>
           </div>
 
-          {/* Question Content + Radio Options */}
-          <div className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6 select-text">
-            {/* Question Prompt (supports English / Hindi / Both cleanly) */}
-            <div className="space-y-3 text-[15px] sm:text-base leading-relaxed text-slate-900 font-medium">
-              {language === 'hi' ? (
-                <MathText
-                  text={currentQuestion.questionTextHi?.trim() || currentQuestion.questionTextEn}
-                />
-              ) : language === 'both' ? (
-                <>
-                  {currentQuestion.questionTextEn && (
-                    <MathText text={currentQuestion.questionTextEn} />
-                  )}
-                  {hasDistinctHindiQuestion && (
-                    <div className="pt-2 border-t border-slate-200 text-slate-800">
-                      <MathText text={currentQuestion.questionTextHi} />
-                    </div>
-                  )}
-                </>
-              ) : (
-                <MathText
-                  text={currentQuestion.questionTextEn || currentQuestion.questionTextHi}
-                />
-              )}
+          {/* Question Content + Radio Options (Strictly Single Chosen Medium, Preserving Hindi/English Subject) */}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8 space-y-6 select-text break-words">
+            <div className="text-[15px] sm:text-base leading-relaxed text-slate-900 font-medium break-words">
+              <MathText text={questionText} />
             </div>
 
             {(currentQuestion.diagramSvg || currentQuestion.diagramDescription) && (
@@ -482,7 +466,8 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
                 const isSelected = selectedAnswer === letter;
                 const optEn = (currentQuestion.optionsEn[idx] || '').trim();
                 const optHi = (currentQuestion.optionsHi[idx] || '').trim();
-                const hasDistinctHiOpt = Boolean(optHi) && optHi !== optEn;
+                const optionText =
+                  effectiveLang === 'hi' ? optHi || optEn : optEn || optHi;
 
                 return (
                   <label
@@ -504,21 +489,8 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
                     <span className="font-mono-tabular text-sm font-semibold text-slate-700 shrink-0 mt-0.5">
                       {letter}.
                     </span>
-                    <div className="text-sm sm:text-[15px] text-slate-900 leading-snug space-y-1">
-                      {language === 'hi' ? (
-                        <MathText text={optHi || optEn} />
-                      ) : language === 'both' ? (
-                        <>
-                          {optEn && <MathText text={optEn} />}
-                          {hasDistinctHiOpt && (
-                            <div className="text-slate-600 text-[13px] sm:text-sm">
-                              <MathText text={optHi} />
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <MathText text={optEn || optHi} />
-                      )}
+                    <div className="text-sm sm:text-[15px] text-slate-900 leading-snug">
+                      <MathText text={optionText} />
                     </div>
                   </label>
                 );
@@ -565,19 +537,20 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
         </main>
 
         {/* Right 25%: Question Palette Sidebar */}
-        <aside className="lg:w-1/4 bg-[#f8fafc] flex flex-col shrink-0">
+        <aside className="lg:w-1/4 min-w-0 bg-[#f8fafc] flex flex-col shrink-0">
           {/* Candidate Profile Placeholder */}
           <div className="p-4 bg-white border-b border-slate-300 flex items-center gap-3">
             <img
               src={CANDIDATE_AVATAR}
-              alt={studentName}
+              alt={candidateName}
               referrerPolicy="no-referrer"
               className="w-12 h-12 rounded-md object-cover border border-slate-300 shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-sm font-bold text-slate-900 truncate">{studentName}</p>
+              <p className="text-sm font-bold text-slate-900 truncate">{candidateName}</p>
               <p className="text-xs text-slate-500 truncate">
-                {session.category} · {session.mode.toUpperCase()} MODE
+                {session.category} · {session.mode === 'subjective' ? 'SUBJECTIVE' : 'FULL MOCK'} ·{' '}
+                {sessionLang === 'hi' ? 'हिन्दी' : 'EN'}
               </p>
             </div>
           </div>
@@ -620,7 +593,7 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
           </div>
 
           {/* Section Palette Grid */}
-          <div className="bg-[#1e3a8a] text-white px-4 py-2 text-xs font-semibold truncate">
+          <div className="bg-[#0B132B] text-white px-4 py-2 text-xs font-semibold truncate">
             {activeSection}
           </div>
 
@@ -660,12 +633,12 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
       {showSubmitModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full overflow-hidden shadow-xl">
-            <div className="px-6 py-4 bg-[#1e3a8a] text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-[#0B132B] text-white flex items-center justify-between">
               <h3 className="font-display font-bold text-base">Exam Submission Summary</h3>
               <button
                 type="button"
                 onClick={() => setShowSubmitModal(false)}
-                className="text-blue-100 hover:text-white"
+                className="text-slate-300 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -768,10 +741,11 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
                 <span className="font-semibold text-red-700">-{session.negativeMarks}</span> for each wrong answer.
               </li>
               <li>
-                Use &ldquo;Save &amp; Next&rdquo; to lock your response, or &ldquo;Mark for Review &amp; Next&rdquo; to revisit later.
+                Exam medium is locked to{' '}
+                <span className="font-semibold">{sessionLang === 'hi' ? 'हिन्दी (Hindi)' : 'English'}</span> for this session. Language-subject questions (Hindi &amp; English) always appear in their original script.
               </li>
               <li>
-                Switch between English, हिन्दी (Hindi), or Both (En + हिं) at any moment from the top header.
+                Use &ldquo;Save &amp; Next&rdquo; to lock your response, or &ldquo;Mark for Review &amp; Next&rdquo; to revisit later.
               </li>
             </ul>
           </div>
@@ -782,52 +756,47 @@ export const StudentExamInterface: React.FC<StudentExamInterfaceProps> = ({
       {showPaperModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-xl">
-            <div className="px-6 py-4 bg-[#1e3a8a] text-white flex items-center justify-between shrink-0">
+            <div className="px-6 py-4 bg-[#0B132B] text-white flex items-center justify-between shrink-0">
               <h3 className="font-display font-bold text-base">Complete Question Paper View</h3>
               <button
                 type="button"
                 onClick={() => setShowPaperModal(false)}
-                className="text-blue-100 hover:text-white"
+                className="text-slate-300 hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="p-6 overflow-y-auto divide-y divide-slate-200 space-y-4">
-              {questions.map((q, idx) => (
-                <div key={q.id} className="pt-4 first:pt-0">
-                  <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-                    <span className="font-semibold text-slate-900">
-                      Q{idx + 1} · {q.subject}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        jumpToQuestion(idx);
-                        setShowPaperModal(false);
-                      }}
-                      className="text-blue-700 font-semibold hover:underline"
-                    >
-                      Jump to Question
-                    </button>
+              {questions.map((q, idx) => {
+                const qLang = resolveQuestionLanguage(q.subject, sessionLang);
+                const text =
+                  qLang === 'hi'
+                    ? q.questionTextHi?.trim() || q.questionTextEn
+                    : q.questionTextEn?.trim() || q.questionTextHi;
+
+                return (
+                  <div key={q.id} className="pt-4 first:pt-0">
+                    <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                      <span className="font-semibold text-slate-900">
+                        Q{idx + 1} · {q.subject}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          jumpToQuestion(idx);
+                          setShowPaperModal(false);
+                        }}
+                        className="text-[#1e3a8a] font-semibold hover:underline"
+                      >
+                        Jump to Question
+                      </button>
+                    </div>
+                    <div className="text-sm text-slate-800">
+                      <MathText text={text} />
+                    </div>
                   </div>
-                  <div className="text-sm text-slate-800 space-y-1">
-                    {language === 'hi' ? (
-                      <MathText text={q.questionTextHi || q.questionTextEn} />
-                    ) : language === 'both' ? (
-                      <>
-                        <MathText text={q.questionTextEn} />
-                        {q.questionTextHi && q.questionTextHi !== q.questionTextEn && (
-                          <div className="text-slate-600">
-                            <MathText text={q.questionTextHi} />
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <MathText text={q.questionTextEn || q.questionTextHi} />
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

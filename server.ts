@@ -323,6 +323,135 @@ function normalizeStrictSubject(raw: string): StrictSubject {
   return 'Rajasthan GK';
 }
 
+const DEVANAGARI_CHAR_RE = /[\u0900-\u097F]/;
+const LATIN_WORD_RE = /[A-Za-z]{2,}/;
+
+function needsHindiRepair(textHi: string, textEn: string, subject: string): boolean {
+  if (subject.trim().toLowerCase() === 'english') return false;
+  const hi = (textHi || '').trim();
+  const en = (textEn || '').trim();
+  if (!hi) return Boolean(en);
+  // If Hindi slot still contains English words without any Devanagari characters, translate it
+  if (!DEVANAGARI_CHAR_RE.test(hi) && LATIN_WORD_RE.test(hi)) {
+    return true;
+  }
+  return false;
+}
+
+interface HindiTranslationInput {
+  id: string;
+  subject: string;
+  questionTextEn: string;
+  questionTextHi: string;
+  optionsEn: [string, string, string, string];
+  optionsHi: [string, string, string, string];
+}
+
+async function translateBatchToHindi(
+  items: HindiTranslationInput[]
+): Promise<Map<string, { questionTextHi: string; optionsHi: [string, string, string, string] }>> {
+  const resultMap = new Map<
+    string,
+    { questionTextHi: string; optionsHi: [string, string, string, string] }
+  >();
+  if (items.length === 0) return resultMap;
+
+  const compactPayload = items.map((item) => ({
+    id: item.id,
+    q: item.questionTextEn || item.questionTextHi,
+    opts: [
+      item.optionsEn[0] || item.optionsHi[0] || '',
+      item.optionsEn[1] || item.optionsHi[1] || '',
+      item.optionsEn[2] || item.optionsHi[2] || '',
+      item.optionsEn[3] || item.optionsHi[3] || '',
+    ],
+  }));
+
+  const prompt = `Translate the following Indian competitive exam MCQs (both question "q" AND all 4 options "opts") into clean, natural Unicode Devanagari Hindi.
+RULES:
+- Output every item with exact matching "id", translated "qHi", and translated 4-element "optsHi" array.
+- Keep numbers, dates, and KaTeX formulas inside $...$ (such as $\\sin\\theta$, $\\frac{1}{2}$, $x^2$) intact without translating LaTeX commands.
+- Even if an option is a proper noun, acronym, or short English phrase (e.g. "Both I and II", "None of these", "CPU", "Rajasthan"), write it in natural Hindi Devanagari (e.g. "I और II दोनों", "इनमें से कोई नहीं", "सीपीयू", "राजस्थान"). Never leave "optsHi" empty or untranslated English.
+
+Input JSON:
+${JSON.stringify(compactPayload)}`;
+
+  const schemaConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              qHi: { type: Type.STRING },
+              optsHi: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['id', 'qHi', 'optsHi'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  };
+
+  const response = await withGeminiRetry(async () => {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: prompt,
+        config: {
+          ...schemaConfig,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+    } catch (liteErr) {
+      const msg = liteErr instanceof Error ? liteErr.message : String(liteErr);
+      if (msg.includes('404') || msg.includes('NOT_FOUND')) {
+        return await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            ...schemaConfig,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+      }
+      throw liteErr;
+    }
+  });
+
+  let raw = (response.text || '{"items":[]}').trim();
+  raw = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  const parsed = JSON.parse(raw) as {
+    items?: Array<{ id?: string; qHi?: string; optsHi?: string[] }>;
+  };
+
+  if (Array.isArray(parsed.items)) {
+    for (const entry of parsed.items) {
+      if (!entry.id) continue;
+      const o = Array.isArray(entry.optsHi) ? entry.optsHi : [];
+      resultMap.set(entry.id, {
+        questionTextHi: String(entry.qHi || '').trim(),
+        optionsHi: [
+          String(o[0] || '').trim(),
+          String(o[1] || '').trim(),
+          String(o[2] || '').trim(),
+          String(o[3] || '').trim(),
+        ],
+      });
+    }
+  }
+
+  return resultMap;
+}
+
 function normalizeCorrectOption(opt: string): 'A' | 'B' | 'C' | 'D' {
   const clean = (opt || '').trim().toUpperCase();
   if (clean === '1' || clean.startsWith('A') || clean.startsWith('(A)') || clean === 'अ') return 'A';
@@ -600,6 +729,15 @@ async function startServer() {
         const shiftDate = String(req.body?.shiftDate || '').slice(0, 100);
         const questionRange = String(req.body?.questionRange || '').trim().slice(0, 40);
         const chunkLabel = String(req.body?.chunkLabel || '').trim().slice(0, 60);
+        const testType = req.body?.testType === 'subjective' ? 'subjective' : 'full';
+        const manualSubjectRaw = String(req.body?.manualSubject || '').trim();
+        const manualSubject = manualSubjectRaw ? normalizeStrictSubject(manualSubjectRaw) : null;
+        const manualTopic = String(req.body?.manualTopic || '').trim().slice(0, 100);
+        const fixedLanguage =
+          req.body?.fixedLanguage === 'hindi' || req.body?.fixedLanguage === 'english'
+            ? req.body.fixedLanguage
+            : 'bilingual';
+
         const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
         const answerKeyText =
           typeof req.body?.answerKeyText === 'string' ? req.body.answerKeyText.trim() : '';
@@ -634,23 +772,44 @@ async function startServer() {
           ? 'An Official Answer Key list is provided in prompt text. Match every question number to its exact option.'
           : 'Extract the marked correct option from the Question Paper (ticks/green highlights/key table), or put "A" if unmarked.';
 
+        const subjectInstruction =
+          testType === 'subjective' && manualSubject
+            ? `1. SUBJECT & TOPIC OVERRIDE:
+   Every question in this Subjective Test belongs to Subject "${manualSubject}"${
+     manualTopic ? ` and Topic "${manualTopic}"` : ''
+   }. Always set "subject" to "${manualSubject}"${
+     manualTopic ? ` and "topic" to "${manualTopic}"` : ' and tag a concise 1-3 word "topic"'
+   }.`
+            : `1. STRICT SINGLE-SUBJECT TAGGING (NO MERGED SUBJECTS):
+   You MUST classify each question's "subject" into EXACTLY ONE of these 13 exact strings:
+   ${STRICT_SUBJECTS.map((s) => `"${s}"`).join(', ')}
+   NEVER invent or combine subjects like "Science & Tech", "History & Culture", "Rajasthan GK & History", or "Hindi & English".
+2. SPECIFIC TOPIC:
+   Tag a concise, specific 1-3 word "topic" (e.g., "Trigonometry", "Syllogism", "Mewar History", "Polity", "Synonyms", "Sandhi").`;
+
+        const languageInstruction =
+          fixedLanguage === 'hindi'
+            ? `3. FIXED HINDI EXTRACTION (UNICODE DEVANAGARI FOR QUESTION + ALL 4 OPTIONS):
+   - Extract EVERY question AND all 4 options (A, B, C, D) accurately in clean Unicode Devanagari Hindi inside "questionTextHi" and "optionsHi" (4 items).
+   - Also mirror them or put English if printed in "questionTextEn" and "optionsEn" (4 items).
+   - If the PDF uses legacy Kruti Dev / Chanakya encoding, READ THE PAGE VISUALLY and output proper Unicode Devanagari.
+   - NEVER leave "optionsHi" empty or in English (unless the subject is literally "English"). If options in the PDF are in English, translate them cleanly into Hindi inside "optionsHi".`
+            : fixedLanguage === 'english'
+            ? `3. FIXED ENGLISH EXTRACTION:
+   - Extract crisp English text in "questionTextEn" and "optionsEn" (4 items). Leave "questionTextHi": "" and "optionsHi": ["","","",""].`
+            : `3. BILINGUAL HINDI + ENGLISH (UNICODE DEVANAGARI FOR BOTH QUESTION & ALL 4 OPTIONS):
+   - Always populate BOTH English ("questionTextEn" + 4-item "optionsEn") AND Hindi ("questionTextHi" + 4-item "optionsHi") for EVERY question!
+   - Put clean English in "questionTextEn" & "optionsEn" (4 items), and clean Unicode Devanagari Hindi in "questionTextHi" & "optionsHi" (4 items).
+   - CRITICAL: NEVER return Hindi in "questionTextHi" while leaving "optionsHi" empty or English! Always extract all 4 Hindi options from the PDF into "optionsHi" (or if options are only printed in English on the PDF for a non-English subject, translate those 4 options into natural Hindi inside "optionsHi").
+   - IMPORTANT: Even if the PDF uses legacy Kruti Dev / Chanakya encoding, READ THE PAGE VISUALLY and output accurate Unicode Devanagari Hindi!
+   - For language-specific subjects ("Hindi" or "English"), preserve that language faithfully without translating it into the opposite language.`;
+
         const systemInstruction = `You are a precision Indian competitive exam parser for ${category} (${examName}).
 Extract EVERY complete MCQ visible in this small 2-page PDF batch${chunkLabel ? ` (${chunkLabel})` : ''}. Skip cover/instruction/rough-work pages.${rangeInstruction}
 
 CRITICAL RULES:
-1. STRICT SINGLE-SUBJECT TAGGING (NO MERGED SUBJECTS):
-   You MUST classify each question's "subject" into EXACTLY ONE of these 13 exact strings:
-   ${STRICT_SUBJECTS.map((s) => `"${s}"`).join(', ')}
-   NEVER invent or combine subjects like "Science & Tech", "History & Culture", "Rajasthan GK & History", or "Hindi & English". Pick the single best matching subject from the 13 names above.
-   - Note: Rajasthan-specific history/festivals/forts -> "History" or "Art & Culture" or "Rajasthan GK". Agriculture/biology/physics/chemistry -> "Science".
-2. SPECIFIC TOPIC:
-   Tag a concise, specific 1-3 word "topic" (e.g., "Trigonometry", "Syllogism", "Mewar History", "Polity", "Synonyms", "Sandhi", "Rivers of Rajasthan", "MS Excel").
-3. BILINGUAL HINDI + ENGLISH (UNICODE DEVANAGARI):
-   - Always extract BOTH English and Hindi if both columns/languages are printed in the PDF!
-   - Put clean English in "questionTextEn" & "optionsEn" (4 items), and clean Unicode Devanagari Hindi in "questionTextHi" & "optionsHi" (4 items).
-   - IMPORTANT: Even if the PDF text layer uses legacy Kruti Dev / Chanakya encoding, READ THE PAGE VISUALLY and output accurate Unicode Devanagari Hindi! Never output garbled Latin characters in "questionTextHi" or "optionsHi".
-   - If a question is printed ONLY in Hindi (e.g., General Hindi section), put the clean Unicode Hindi in "questionTextHi"/"optionsHi" AND in "questionTextEn"/"optionsEn".
-   - If printed ONLY in English (e.g., English section), put English in "questionTextEn"/"optionsEn" and leave "questionTextHi": "" and "optionsHi": ["","","",""].
+${subjectInstruction}
+${languageInstruction}
 4. NO FABRICATED OPTIONS (STRICT INTEGRITY):
    - Output ONLY the 4 real options (A), (B), (C), (D). Strip "(A) " / "(B) " prefixes cleanly.
    - IGNORE option "(E) Question not attempted / अनुत्तरित प्रश्न".
@@ -669,7 +828,7 @@ CRITICAL RULES:
               .join(', ')
           : '';
 
-        const userPrompt = `Exam Category: ${category} | Exam: ${examName}${shiftDate ? ` (${shiftDate})` : ''}${chunkLabel ? ` | Batch: ${chunkLabel}` : ''}${questionRange ? ` | Range: ${questionRange}` : ''}.
+        const userPrompt = `Exam Category: ${category} | Test Type: ${testType} | Exam: ${examName}${shiftDate ? ` (${shiftDate})` : ''}${chunkLabel ? ` | Batch: ${chunkLabel}` : ''}${questionRange ? ` | Range: ${questionRange}` : ''}.
 ${compactKeyPreview ? `Official Answer Key: ${compactKeyPreview}\n` : ''}${answerKeyText ? `Answer Key Text:\n${answerKeyText.slice(0, 12000)}\n` : ''}
 Extract all questions in this batch cleanly in JSON.`;
 
@@ -739,7 +898,9 @@ Extract all questions in this batch cleanly in JSON.`;
                     'subject',
                     'topic',
                     'questionTextEn',
+                    'questionTextHi',
                     'optionsEn',
+                    'optionsHi',
                     'correctOption',
                   ],
                 },
@@ -795,7 +956,6 @@ Extract all questions in this batch cleanly in JSON.`;
           const optEnRaw = Array.isArray(q.optionsEn) ? q.optionsEn.map((x) => String(x || '').trim()) : [];
           const optHiRaw = Array.isArray(q.optionsHi) ? q.optionsHi.map((x) => String(x || '').trim()) : [];
 
-          // Preserve empty strings ("") if an option is missing so Admin UI highlights missing options in RED
           const optionsEn: [string, string, string, string] = [
             optEnRaw[0] || optHiRaw[0] || '',
             optEnRaw[1] || optHiRaw[1] || '',
@@ -819,8 +979,11 @@ Extract all questions in this batch cleanly in JSON.`;
             tempId: `draft_${Date.now()}_${qNum}_${idx}`,
             category,
             questionNumber: qNum,
-            subject: normalizeStrictSubject(String(q.subject || '')),
-            topic: String(q.topic || 'General').slice(0, 100).trim() || 'General',
+            subject: manualSubject || normalizeStrictSubject(String(q.subject || '')),
+            topic:
+              (testType === 'subjective' && manualTopic
+                ? manualTopic
+                : String(q.topic || 'General').slice(0, 100).trim()) || 'General',
             questionTextEn: textEn,
             questionTextHi: textHi,
             optionsEn,
@@ -833,6 +996,53 @@ Extract all questions in this batch cleanly in JSON.`;
             explanationHi: '',
           };
         });
+
+        // Auto-repair any non-English-subject question where Gemini left questionTextHi or optionsHi missing/English
+        if (fixedLanguage !== 'english') {
+          const toRepair: HindiTranslationInput[] = normalized
+            .filter((item) => {
+              if (item.subject.toLowerCase() === 'english') return false;
+              const qMissing = needsHindiRepair(item.questionTextHi, item.questionTextEn, item.subject);
+              const optMissing = item.optionsEn.some((oEn, idx) =>
+                needsHindiRepair(item.optionsHi[idx], oEn, item.subject)
+              );
+              return qMissing || optMissing;
+            })
+            .map((item) => ({
+              id: item.tempId,
+              subject: item.subject,
+              questionTextEn: item.questionTextEn,
+              questionTextHi: item.questionTextHi,
+              optionsEn: item.optionsEn,
+              optionsHi: item.optionsHi,
+            }));
+
+          if (toRepair.length > 0) {
+            try {
+              const repairedMap = await translateBatchToHindi(toRepair);
+              for (const item of normalized) {
+                const rep = repairedMap.get(item.tempId);
+                if (!rep) continue;
+                if (
+                  needsHindiRepair(item.questionTextHi, item.questionTextEn, item.subject) &&
+                  rep.questionTextHi
+                ) {
+                  item.questionTextHi = rep.questionTextHi;
+                }
+                for (let k = 0; k < 4; k += 1) {
+                  if (
+                    needsHindiRepair(item.optionsHi[k], item.optionsEn[k], item.subject) &&
+                    rep.optionsHi[k]
+                  ) {
+                    item.optionsHi[k] = rep.optionsHi[k];
+                  }
+                }
+              }
+            } catch (repairErr) {
+              console.warn('Hindi repair fallback skipped:', repairErr);
+            }
+          }
+        }
 
         res.json({ questions: normalized });
       } catch (err) {
@@ -961,6 +1171,56 @@ Provide both English ("explanationEn") and clean Unicode Hindi ("explanationHi")
     } catch (err) {
       console.error('AI Explain Error:', err);
       const message = err instanceof Error ? err.message : 'Failed to generate AI explanation.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // Auto-translate missing Hindi questions/options for already-uploaded papers or Excel sheets
+  app.post('/api/translate-questions', async (req: express.Request, res: express.Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkExplainRateLimit(clientIp)) {
+        res.status(429).json({ error: 'Too many translation requests. Please wait a minute.' });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY) {
+        res.status(500).json({ error: 'Gemini API key is not configured on the server.' });
+        return;
+      }
+
+      const rawItems = Array.isArray(req.body?.questions) ? req.body.questions : [];
+      if (rawItems.length === 0 || rawItems.length > 35) {
+        res.status(400).json({ error: 'Provide between 1 and 35 questions per translation batch.' });
+        return;
+      }
+
+      const batch: HindiTranslationInput[] = rawItems.map((q: Record<string, unknown>, idx: number) => {
+        const optsEn = Array.isArray(q.optionsEn) ? q.optionsEn.map((x) => String(x || '')) : [];
+        const optsHi = Array.isArray(q.optionsHi) ? q.optionsHi.map((x) => String(x || '')) : [];
+        return {
+          id: String(q.id || `q_${idx}`).slice(0, 120),
+          subject: String(q.subject || 'General').slice(0, 80),
+          questionTextEn: String(q.questionTextEn || '').slice(0, 4000),
+          questionTextHi: String(q.questionTextHi || '').slice(0, 4000),
+          optionsEn: [optsEn[0] || '', optsEn[1] || '', optsEn[2] || '', optsEn[3] || ''],
+          optionsHi: [optsHi[0] || '', optsHi[1] || '', optsHi[2] || '', optsHi[3] || ''],
+        };
+      });
+
+      const translated = await translateBatchToHindi(batch);
+      const translations: Record<
+        string,
+        { questionTextHi: string; optionsHi: [string, string, string, string] }
+      > = {};
+      translated.forEach((val, key) => {
+        translations[key] = val;
+      });
+
+      res.json({ translations });
+    } catch (err) {
+      console.error('Hindi Translate Error:', err);
+      const message = err instanceof Error ? err.message : 'Failed to translate questions to Hindi.';
       res.status(500).json({ error: message });
     }
   });

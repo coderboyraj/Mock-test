@@ -110,9 +110,12 @@ export const CATEGORY_PRESETS: Record<ExamCategory, CategoryPreset> = {
 
 export type OptionLetter = 'A' | 'B' | 'C' | 'D';
 
-export type TestMode = 'full' | 'subject' | 'topic';
+export type PaperKind = 'full' | 'subjective';
+export type TestMode = 'full' | 'subjective';
 
-export type LanguageMode = 'en' | 'hi' | 'both';
+export type TestLanguageSetting = 'bilingual' | 'english' | 'hindi';
+export type ExamLanguage = 'en' | 'hi';
+export type LanguageMode = ExamLanguage;
 
 export type QuestionPaletteStatus =
   | 'not_visited'
@@ -124,6 +127,10 @@ export type QuestionPaletteStatus =
 export interface PublishedPaper {
   id: string;
   category: ExamCategory;
+  testType: PaperKind;
+  primarySubject?: StrictSubject;
+  topicName?: string;
+  languageMode: TestLanguageSetting;
   title: string;
   shiftDate: string;
   durationMinutes: number;
@@ -174,38 +181,6 @@ export interface ParsedDraftQuestion {
   explanationHi: string;
 }
 
-export interface LockedBatchMock {
-  id: string;
-  category: ExamCategory;
-  mode: 'subject' | 'topic';
-  subject: StrictSubject;
-  topic?: string;
-  batchIndex: number;
-  title: string;
-  questionIds: string[];
-  questionCount: number;
-  durationMinutes: number;
-  positiveMarks: number;
-  negativeMarks: number;
-}
-
-export interface SubjectPoolProgress {
-  subject: StrictSubject;
-  totalQuestions: number;
-  lockedMocksCount: number;
-  remainderCount: number;
-  targetBatchSize: number;
-}
-
-export interface TopicPoolProgress {
-  subject: StrictSubject;
-  topic: string;
-  totalQuestions: number;
-  lockedMocksCount: number;
-  remainderCount: number;
-  targetBatchSize: number;
-}
-
 export interface SectionPerformance {
   subject: string;
   total: number;
@@ -219,11 +194,13 @@ export interface SectionPerformance {
 
 export interface AttemptRecord {
   id: string;
+  candidateName: string;
   category: ExamCategory;
   examId: string;
   examTitle: string;
   mode: TestMode;
   filterLabel: string;
+  languageUsed: ExamLanguage;
   positiveMarks: number;
   negativeMarks: number;
   score: number;
@@ -247,6 +224,9 @@ export interface ActiveTestSession {
   subtitle: string;
   mode: TestMode;
   filterLabel: string;
+  candidateName: string;
+  selectedLanguage: ExamLanguage;
+  languageLocked: boolean;
   durationSeconds: number;
   positiveMarks: number;
   negativeMarks: number;
